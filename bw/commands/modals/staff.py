@@ -1,4 +1,5 @@
 import logging
+from enum import StrEnum
 from typing import Any, cast
 
 import discord
@@ -10,6 +11,21 @@ from bw.error import CannotReachBwBackend, CannotReachDiscord, ResponseError
 from bw.interface import User, UserClient
 
 logger = logging.getLogger('bw.potbot.command')
+
+
+class AutoUpdateOutcome(StrEnum):
+    UPDATED = 'updated'
+    DEFERRED = 'deferred'
+    NOT_UPDATED = 'not_updated'
+    FAILED = 'failed'
+
+
+AUTO_UPDATE_MESSAGES = {
+    AutoUpdateOutcome.UPDATED: 'Mod updated automatically.',
+    AutoUpdateOutcome.DEFERRED: 'Automatic update deferred.',
+    AutoUpdateOutcome.NOT_UPDATED: 'No update was available on recheck.',
+    AutoUpdateOutcome.FAILED: 'Automatic update could not be confirmed. Check before retrying.',
+}
 
 
 class UpdateButton(ui.Button):
@@ -81,19 +97,36 @@ class UpdateModView(ui.LayoutView):
         preview_url = mod['preview_url']
         bytes = int(mod['file_size_bytes'])
 
-        self.text = ui.TextDisplay(
-            f'## **{name}** has updated.\nhttps://steamcommunity.com/sharedfiles/filedetails/?id={workshop_id}\n(**{bytes_to_human(bytes)}**)'
-        )
+        text = [
+            f'## **{name}** has updated.',
+            f'https://steamcommunity.com/sharedfiles/filedetails/?id={workshop_id}',
+            f'(**{bytes_to_human(bytes)}**)',
+        ]
+        if 'affected_servers' in mod:
+            servers = mod['affected_servers']
+            if servers is None:
+                server_names = 'Unknown'
+            else:
+                server_names = ', '.join(discord.utils.escape_markdown(server) for server in servers) or 'None'
+            text.append(f'**Affected servers:** {server_names}')
+
+        outcome = mod.get('auto_update')
+        if update_message := AUTO_UPDATE_MESSAGES.get(outcome):
+            text.append(update_message)
+
+        self.text = ui.TextDisplay('\n'.join(text))
 
         self.preview = discord.MediaGalleryItem(media=preview_url)
         self.gallery = ui.MediaGallery(self.preview)
 
         self.description = ui.Container()
 
-        self.update = UpdateButton(workshop_id, self)
-        self.buttons = ui.ActionRow(self.update)
-
-        container = ui.Container(self.text, self.gallery, ui.Separator(), self.buttons)
+        container = ui.Container(self.text, self.gallery)
+        if outcome not in {AutoUpdateOutcome.UPDATED, AutoUpdateOutcome.NOT_UPDATED}:
+            self.update = UpdateButton(workshop_id, self)
+            self.buttons = ui.ActionRow(self.update)
+            container.add_item(ui.Separator())
+            container.add_item(self.buttons)
         self.add_item(container)
 
     async def on_timeout(self):
