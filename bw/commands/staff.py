@@ -38,6 +38,14 @@ class UpdateChoices(StrEnum):
     SERVER = 'Server'
 
 
+class RemoteAdminChoices(StrEnum):
+    LOCK = 'Lock Server'
+    UNLOCK = 'Unlock Server'
+    SELECT_MISSION = 'Select Mission'
+    MISSION_SELECT = 'Mission Select Screen'
+    NOTIFY = 'Notify Players on Server'
+
+
 def server_operation_error_embed(
     error: aiohttp.ClientResponseError,
     user: discord.abc.User,
@@ -333,6 +341,61 @@ class Staff(commands.Cog, name='Staff Commands'):
         finally:
             if embed is not None:
                 await interaction.followup.send(embed=embed)
+
+    @app_commands.command(
+        name='remote_admin',
+        description='Control the main ARMA server remotely.',
+    )
+    @app_commands.choices(
+        command=[app_commands.Choice(name=choice.value, value=choice.value) for choice in RemoteAdminChoices],
+    )
+    @app_commands.describe(
+        command='The command to run on the ARMA server', argument='Message for Notify, or mission name for Select Mission'
+    )
+    async def remote_admin(self, interaction: discord.Interaction, command: str, argument: str | None = None):
+        action = RemoteAdminChoices(command)
+        event, field = {
+            RemoteAdminChoices.LOCK: ('lock', None),
+            RemoteAdminChoices.UNLOCK: ('unlock', None),
+            RemoteAdminChoices.SELECT_MISSION: ('select_mission', 'mission'),
+            RemoteAdminChoices.MISSION_SELECT: ('mission_browser', None),
+            RemoteAdminChoices.NOTIFY: ('notify', 'message'),
+        }[action]
+        argument = argument.strip() if argument is not None else ''
+        arguments: dict[str, str] = {}
+        if field is not None:
+            if not argument:
+                label = 'a message' if field == 'message' else 'a mission name'
+                await interaction.response.send_message(f'{action.value} requires {label}.', ephemeral=True)
+                return
+            arguments[field] = argument
+        elif argument:
+            await interaction.response.send_message(f'{action.value} does not take an argument.', ephemeral=True)
+            return
+
+        logger.info(f'{interaction.user} is requesting "{action}" via remote admin')
+        await interaction.response.defer(ephemeral=True)
+        try:
+            interface = await user_interface_from_interaction(interaction)
+        except (CannotReachBwBackend, CannotReachDiscord) as e:
+            await send_session_failure_response(interaction, e)
+            return
+
+        try:
+            await interface.publish_realtime_event(f'remote_admin:{event}', arguments)
+        except aiohttp.ClientResponseError as e:
+            logger.warning(f'Remote admin request "{action}" failed for {interaction.user}: {e}')
+            if e.status in {401, 403}:
+                embed = embeds.not_permitted()
+            else:
+                embed = embeds.server_management_failure(f'The backend rejected the request (HTTP {e.status}).')
+        except CannotReachBwBackend:
+            embed = embeds.failed_to_reach_bw_backend()
+        else:
+            await interaction.followup.send(f'Queued: {action.value}.', ephemeral=True)
+            return
+
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def arma_server_event_handler(self, event: ServerSentEvent):
         channels_to_post = [

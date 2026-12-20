@@ -240,6 +240,10 @@ class User(Interface):
 
         return await self._request(method, url, parser=parser, **kwargs)
 
+    async def publish_realtime_event(self, event: str, arguments: dict[str, Any]) -> None:
+        url = server_url(f'{Root.get().api.v1.realtime.resolve()}/')
+        await self._empty('post', url, json={'event': event, 'arguments': arguments})
+
     async def get_groups(self) -> dict:
         return await self._json('get', server_url(Root.get().api.v1.group.list.resolve()))
 

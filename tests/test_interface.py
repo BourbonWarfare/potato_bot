@@ -84,6 +84,19 @@ async def test__server_url__uses_configured_backend_address_and_port(mocker):
 
 
 @pytest.mark.asyncio
+async def test__user__publish_realtime_event__posts_authenticated_request(patched_port, fake_aiohttp_session):
+    session = fake_aiohttp_session(FakeResponse(status=201))
+
+    await User(StubClient()).publish_realtime_event('remote_admin:notify', {'message': 'Hello'})
+
+    (call,) = session.calls
+    assert call['method'] == 'POST'
+    assert call['url'].endswith('/api/v1/realtime/')
+    assert call['headers'] == AUTH_HEADER
+    assert call['json'] == {'event': 'remote_admin:notify', 'arguments': {'message': 'Hello'}}
+
+
+@pytest.mark.asyncio
 async def test__user__iteration_information__refreshes_and_retries_once_after_unauthorized(
     patched_port, mocker, sample_iteration_payload
 ):
