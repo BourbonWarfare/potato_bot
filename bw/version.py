@@ -43,4 +43,4 @@ class Version:
         return False
 
 
-VERSION = Version(1, 0, 14)
+VERSION = Version(1, 1, 0)
