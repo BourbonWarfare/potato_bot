@@ -14,10 +14,9 @@ from discord.ext import commands
 from bw.arma.api import ArmaApi
 from bw.commands.discord_utils import is_messageable, require_text_channel
 from bw.commands.modals.community import SetTagModal
-from bw.commands.utils import date_to_human_string, get_session
+from bw.commands.utils import date_to_human_string, login_guard
 from bw.embeds import (
     failed_to_reach_bw_backend,
-    failed_to_reach_discord,
     mission_ended,
     mission_ended_basic,
     modlist_html,
@@ -27,7 +26,7 @@ from bw.embeds import (
     upcoming_session,
 )
 from bw.environment import ENVIRONMENT
-from bw.error import CannotReachBwBackend, CannotReachDiscord, NoSuchSession
+from bw.error import CannotReachBwBackend, LoginGuardFailed, NoSuchSession
 from bw.events.broker import global_event_broker
 from bw.events.decoder import ServerSentEvent
 from bw.interface import User
@@ -145,14 +144,9 @@ class Community(commands.Cog, name='Community'):
         except NoSuchSession:
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
-                bw_session, oauth_session = await get_session(interaction.followup, interaction.user)
-            except CannotReachBwBackend as e:
-                logger.error(e)
-                await interaction.followup.send(embed=failed_to_reach_bw_backend(), ephemeral=True)
-                return
-            except CannotReachDiscord as e:
-                logger.error(e)
-                await interaction.followup.send(embed=failed_to_reach_discord(), ephemeral=True)
+                async with login_guard(interaction, 'Failed to set tag') as (bw_session, oauth_session):
+                    pass
+            except LoginGuardFailed:
                 return
 
             modal = await SetTagModal.new(bw_session, oauth_session)

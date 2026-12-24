@@ -1,4 +1,3 @@
-from multiprocessing import Value
 import logging
 from typing import Any, cast
 
@@ -6,9 +5,8 @@ import aiohttp
 import discord
 from discord import ui
 
-from bw.commands.utils import get_session
-from bw.embeds import failed_to_reach_bw_backend, failed_to_reach_discord
-from bw.error import CannotReachBwBackend, CannotReachDiscord
+from bw.commands.utils import login_guard
+from bw.error import LoginGuardFailed
 from bw.interface import User, UserClient
 from bw.session.oauth import BwSession, OAuthSession
 
@@ -81,14 +79,9 @@ class SetTagModal(ui.Modal, title='Set your Arma tag'):
 
         logger.debug('Getting BW session')
         try:
-            bw_session, oauth_session = await get_session(interaction.followup, interaction.user)
-        except CannotReachBwBackend as e:
-            logger.error(e)
-            await interaction.followup.send(embed=failed_to_reach_bw_backend(), ephemeral=True)
-            return
-        except CannotReachDiscord as e:
-            logger.error(e)
-            await interaction.followup.send(embed=failed_to_reach_discord(), ephemeral=True)
+            async with login_guard(interaction, 'Failed to set tag') as (bw_session, oauth_session):
+                pass
+        except LoginGuardFailed:
             return
 
         interface = User(UserClient(bw_session=bw_session, oauth_session=oauth_session))

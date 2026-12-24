@@ -300,6 +300,14 @@ def failed_to_reach_discord() -> discord.Embed:
     )
 
 
+def failed_to_login() -> discord.Embed:
+    return discord.Embed(
+        title='❌ Did not login',
+        description="You could not complete the action as you didn't login in time.",
+        colour=ENVIRONMENT.embed_colour_member(),
+    )
+
+
 def cannot_upload_no_servers() -> discord.Embed:
     return discord.Embed(
         title='🔨 Failed to upload: No servers',

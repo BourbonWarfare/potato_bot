@@ -12,6 +12,7 @@ import aiohttp
 from bw.endpoints import Root
 from bw.environment import ENVIRONMENT
 from bw.error import CannotReachBwBackend, ResponseError
+from bw.error.request import DidNotLoginError
 from bw.missions.response import (
     IterationInformationResponse,
     MissionInformationResponse,
@@ -156,6 +157,10 @@ class Interface:
         except aiohttp.ClientConnectionError as e:
             logger.error(f'Cannot reach BW Backend: {e}')
             raise CannotReachBwBackend()
+        except aiohttp.ClientResponseError as e:
+            if e.code == 404:
+                raise DidNotLoginError()
+            raise
 
     async def login_to_backend(self, oauth_session: OAuthSession) -> dict:
         try:

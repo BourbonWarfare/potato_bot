@@ -1,18 +1,22 @@
 import datetime
 import logging
 import time
+from collections.abc import Sequence
+from contextlib import asynccontextmanager
 
 import discord
 from discord import app_commands
 
 from bw.commands.authentication import Authentication
-from bw.embeds import failed_to_reach_bw_backend, failed_to_reach_discord
+from bw.embeds import failed_to_login, failed_to_reach_bw_backend, failed_to_reach_discord
 from bw.error import (
     BwSessionExpired,
     CannotLogin,
     CannotReachBwBackend,
     CannotReachDiscord,
+    DidNotLoginError,
     DiscordSessionExpired,
+    LoginGuardFailed,
     NoSuchSession,
     RefreshFailed,
 )
@@ -138,3 +142,45 @@ def date_to_human_string(date: datetime.datetime) -> str:
     }
 
     return f'{month_mapping[date.month]} {date.day} {date.year}'
+
+
+@asynccontextmanager
+async def login_guard(
+    interaction: discord.Interaction,
+    preamble: str = '',
+    *,
+    post_in: Sequence[discord.Thread | discord.Webhook] = [],
+    post_followup: bool = True,
+    post_ephemeral: bool = False,
+):
+    async def send_plain_failure(reason: str) -> None:
+        message = f'❌ {preamble + ": " if preamble else ""}{reason}'
+        for place in post_in:
+            if post_ephemeral and isinstance(place, discord.Webhook):
+                await place.send(message, ephemeral=True)
+            else:
+                await place.send(message)
+
+    try:
+        yield await get_session(interaction.followup, interaction.user)
+    except CannotReachBwBackend as e:
+        logger.error(e)
+        await send_plain_failure('the BW server is not responding')
+        if post_followup:
+            await interaction.followup.send(embed=failed_to_reach_bw_backend(), ephemeral=True)
+        raise LoginGuardFailed from e
+    except CannotReachDiscord as e:
+        logger.error(e)
+        await send_plain_failure('we cannot reach Discord for OAuth')
+        if post_followup:
+            await interaction.followup.send(embed=failed_to_reach_discord(), ephemeral=True)
+        raise LoginGuardFailed from e
+    except DidNotLoginError as e:
+        logger.error(e)
+        await send_plain_failure('user did not login')
+        if post_followup:
+            await interaction.followup.send(embed=failed_to_login(), ephemeral=True)
+        raise LoginGuardFailed from e
+    except:
+        logger.exception('Login guard failed')
+        raise

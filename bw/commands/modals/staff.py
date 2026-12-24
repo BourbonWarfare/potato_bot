@@ -5,9 +5,9 @@ from typing import Any, cast
 import discord
 from discord import ui
 
-from bw.commands.utils import get_session
-from bw.embeds import failed_to_reach_bw_backend, failed_to_reach_discord
-from bw.error import CannotReachBwBackend, CannotReachDiscord, ResponseError
+from bw.commands.utils import login_guard
+from bw.embeds import failed_to_reach_bw_backend
+from bw.error import CannotReachBwBackend, LoginGuardFailed, ResponseError
 from bw.interface import User, UserClient
 
 logger = logging.getLogger('bw.potbot.command')
@@ -43,18 +43,15 @@ class UpdateButton(ui.Button):
         await interaction.response.defer(thinking=False)
         webhook = interaction.followup
         try:
-            bw_session, oauth_session = await get_session(webhook, interaction.user)
-        except CannotReachBwBackend as e:
-            logger.error(e)
-            await webhook.send(
-                f'❌ {interaction.user.mention} the mod could not be updated.', embed=failed_to_reach_bw_backend(), ephemeral=True
-            )
-            return
-        except CannotReachDiscord as e:
-            logger.error(e)
-            await webhook.send(
-                f'❌ {interaction.user.mention} the mod could not be updated.', embed=failed_to_reach_discord(), ephemeral=True
-            )
+            async with login_guard(
+                interaction,
+                f'{interaction.user.mention} the mod could not be updated',
+                post_in=[webhook],
+                post_followup=False,
+                post_ephemeral=True,
+            ) as (bw_session, oauth_session):
+                pass
+        except LoginGuardFailed:
             return
 
         logger.info(f'User {interaction.user.id} is updating {self.workshop_id}')

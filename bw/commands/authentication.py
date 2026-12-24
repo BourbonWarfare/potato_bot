@@ -15,7 +15,7 @@ from bw.embeds import (
     logged_in_with_discord,
     login_with_discord,
 )
-from bw.error import CannotLogin, CannotReachBwBackend, CannotReachDiscord, NoSuchSession
+from bw.error import CannotLogin, CannotReachBwBackend, CannotReachDiscord, DidNotLoginError, NoSuchSession
 from bw.interface import Interface
 from bw.session.api import SessionApi
 from bw.session.oauth import OAuthSession
@@ -47,7 +47,7 @@ class Authentication(commands.Cog, name='Authentication'):
         try:
             await interaction.response.defer(ephemeral=True)
             await self.internal_login_oauth(interaction.followup, DiscordSnowflake(interaction.user.id))
-        except CannotLogin as e:
+        except (CannotLogin, DidNotLoginError) as e:
             logger.info(e)
             await interaction.followup.send(embed=failed_to_login_with_discord(), ephemeral=True)
         except CannotReachBwBackend as e:

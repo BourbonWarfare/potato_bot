@@ -18,3 +18,12 @@ class CannotReachDiscord(Exception):
 class CannotReachBwBackend(Exception):
     def __init__(self):
         super().__init__('Failed to connect to BW Backend')
+
+
+class DidNotLoginError(Exception):
+    def __init__(self):
+        super().__init__('User could not retrieve access code (Recieved 404)')
+
+
+class LoginGuardFailed(Exception):
+    pass

@@ -10,10 +10,10 @@ from zoneinfo import ZoneInfo
 import discord
 from discord import ui
 
-from bw.commands.utils import get_session
-from bw.embeds import failed_to_reach_bw_backend, failed_to_reach_discord
+from bw.commands.utils import login_guard
+from bw.embeds import failed_to_reach_bw_backend
 from bw.environment import ENVIRONMENT
-from bw.error import CannotReachBwBackend, CannotReachDiscord, NoServersToUploadTo, ResponseError
+from bw.error import CannotReachBwBackend, LoginGuardFailed, NoServersToUploadTo, ResponseError
 from bw.interface import User, UserClient
 from bw.session.types import DiscordSnowflake
 from bw.state import State
@@ -92,18 +92,12 @@ class ForceUploadButton(ui.Button):
         self.server = server
 
     async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(thinking=False)
         logger.debug('Getting BW session')
         try:
-            bw_session, oauth_session = await get_session(self.thread, interaction.user)
-        except CannotReachBwBackend as e:
-            logger.error(e)
-            await self.thread.send('❌ Failed to upload: the BW server is not responding')
-            await interaction.response.send_message(embed=failed_to_reach_bw_backend(), ephemeral=True)
-            return
-        except CannotReachDiscord as e:
-            logger.error(e)
-            await self.thread.send('❌ Failed to upload: we cannot reach Discord for OAuth')
-            await interaction.response.send_message(embed=failed_to_reach_discord(), ephemeral=True)
+            async with login_guard(interaction, 'Failed to force upload', post_in=[self.thread]) as (bw_session, oauth_session):
+                pass
+        except LoginGuardFailed:
             return
 
         logger.info('Uploading mission to server by force')
@@ -112,14 +106,12 @@ class ForceUploadButton(ui.Button):
             await interface.force_upload_mission(self.uploaded_file, self.server)
         except CannotReachBwBackend as e:
             logger.error(f'Failed to operate on server: {e}')
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f'❌ {interaction.user.mention} your mission could not be uploaded.', embed=failed_to_reach_bw_backend()
             )
             return
         except ResponseError as e:
-            await interaction.response.send_message(
-                f'❌ {interaction.user.mention} your mission could not be uploaded regardless.'
-            )
+            await interaction.followup.send(f'❌ {interaction.user.mention} your mission could not be uploaded regardless.')
             if e.exception.status == 409:
                 await self.thread.send('A mission with this filename already exists on this server.')
             elif e.exception.status == 422:
@@ -127,9 +119,7 @@ class ForceUploadButton(ui.Button):
             if e.body:
                 await self.thread.send(human_upload_error(e.body))
         else:
-            await interaction.response.send_message(
-                'Mission has been uploaded to the server.\n## This will **not** be played in session'
-            )
+            await interaction.followup.send('Mission has been uploaded to the server.\n## This will **not** be played in session')
         finally:
             logger.info(f'Cleaning up forced upload directory {self.uploaded_file.parent}')
             shutil.rmtree(self.uploaded_file.parent, ignore_errors=True)
@@ -264,16 +254,9 @@ class MissionUploadModal(ui.Modal, title='Upload a Mission'):
 
         logger.debug('Getting BW session')
         try:
-            bw_session, oauth_session = await get_session(interaction.followup, interaction.user)
-        except CannotReachBwBackend as e:
-            logger.error(e)
-            await thread.send('❌ Failed to upload: the BW server is not responding')
-            await interaction.followup.send(embed=failed_to_reach_bw_backend(), ephemeral=True)
-            return
-        except CannotReachDiscord as e:
-            logger.error(e)
-            await thread.send('❌ Failed to upload: we cannot reach Discord for OAuth')
-            await interaction.followup.send(embed=failed_to_reach_discord(), ephemeral=True)
+            async with login_guard(interaction, 'Failed to upload', post_in=[thread]) as (bw_session, oauth_session):
+                pass
+        except LoginGuardFailed:
             return
 
         interface = User(UserClient(bw_session=bw_session, oauth_session=oauth_session))

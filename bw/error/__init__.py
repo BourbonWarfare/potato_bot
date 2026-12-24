@@ -12,6 +12,8 @@ from bw.error.mission import MisconfiguredForumChannel as MisconfiguredForumChan
 from bw.error.mission import NoServersToUploadTo as NoServersToUploadTo
 from bw.error.request import CannotReachBwBackend as CannotReachBwBackend
 from bw.error.request import CannotReachDiscord as CannotReachDiscord
+from bw.error.request import DidNotLoginError as DidNotLoginError
+from bw.error.request import LoginGuardFailed as LoginGuardFailed
 from bw.error.request import ResponseError as ResponseError
 from bw.error.session import BwSessionExpired as BwSessionExpired
 from bw.error.session import CannotLogin as CannotLogin
@@ -33,8 +35,10 @@ __all__ = [
     'ConfigIsNotEnv',
     'ConfigIsNotKeyValue',
     'ConfigurationKeyNotPresent',
+    'DidNotLoginError',
     'DiscordSessionExpired',
     'DuplicateConfigKey',
+    'LoginGuardFailed',
     'MisconfiguredForumChannel',
     'NoConfigLoaded',
     'NoServersToUploadTo',

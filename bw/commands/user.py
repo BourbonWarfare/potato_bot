@@ -4,16 +4,14 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bw.commands.utils import get_session, groups_autocomplete
+from bw.commands.utils import groups_autocomplete, login_guard
 from bw.embeds import (
     already_apart_of_group,
     could_not_join_group,
-    failed_to_reach_bw_backend,
-    failed_to_reach_discord,
     no_group_with_name,
     successfully_joined_group,
 )
-from bw.error import CannotReachBwBackend, CannotReachDiscord, ResponseError
+from bw.error import LoginGuardFailed, ResponseError
 from bw.interface import User as UserInterface
 from bw.interface import UserClient
 
@@ -31,14 +29,9 @@ class User(commands.Cog, name='User'):
         logger.debug('Getting BW session')
         await interaction.response.defer(ephemeral=True)
         try:
-            bw_session, oauth_session = await get_session(interaction.followup, interaction.user)
-        except CannotReachBwBackend as e:
-            logger.error(e)
-            await interaction.followup.send(embed=failed_to_reach_bw_backend(), ephemeral=True)
-            return
-        except CannotReachDiscord as e:
-            logger.error(e)
-            await interaction.followup.send(embed=failed_to_reach_discord(), ephemeral=True)
+            async with login_guard(interaction, 'Failed to join group') as (bw_session, oauth_session):
+                pass
+        except LoginGuardFailed:
             return
 
         interface = UserInterface(UserClient(bw_session=bw_session, oauth_session=oauth_session))
