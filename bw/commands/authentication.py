@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import random
 
 import aiohttp
 import discord
@@ -72,11 +73,14 @@ class Authentication(commands.Cog, name='Authentication'):
                 else:
                     await followup.send(embed=embed)
 
+                poll_delay = 1.0
                 while True:
+                    # Stagger even the first poll so simultaneous logins don't bunch up.
+                    await asyncio.sleep(random.uniform(0.75 * poll_delay, poll_delay))
                     try:
                         access_code = (await interface.auth_get_access_code(state))['access_code']
                     except DidNotLoginError:
-                        await asyncio.sleep(2)
+                        poll_delay = min(poll_delay * 2, 9.0)
                     else:
                         break
         except TimeoutError as e:
