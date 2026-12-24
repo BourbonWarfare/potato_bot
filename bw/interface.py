@@ -147,6 +147,18 @@ class Interface:
             logger.error(f'Cannot reach BW Backend: {e}')
             raise CannotReachBwBackend()
 
+    async def auth_start_discord_attempt(self) -> tuple[str, int]:
+        headers = {'Authorization': f'Bearer {ENVIRONMENT.backend_bot_token()}'}
+        url = server_url(Root.get().api.v1.auth.login.discord.attempt.resolve())
+        try:
+            async with aiohttp.ClientSession(headers=headers) as session, session.post(url) as response:
+                response.raise_for_status()
+                attempt = await response.json()
+                return attempt['state'], attempt['timeout_seconds']
+        except aiohttp.ClientConnectionError as e:
+            logger.error(f'Cannot reach BW Backend: {e}')
+            raise CannotReachBwBackend() from e
+
     async def auth_get_access_code(self, state: str) -> dict:
         headers = {'Authorization': f'Bearer {state}'}
         try:
@@ -158,8 +170,8 @@ class Interface:
             logger.error(f'Cannot reach BW Backend: {e}')
             raise CannotReachBwBackend()
         except aiohttp.ClientResponseError as e:
-            if e.code == 404:
-                raise DidNotLoginError()
+            if e.status == 404:
+                raise DidNotLoginError() from e
             raise
 
     async def login_to_backend(self, oauth_session: OAuthSession) -> dict:

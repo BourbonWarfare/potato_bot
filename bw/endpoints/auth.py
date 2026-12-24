@@ -1,8 +1,13 @@
 from bw.endpoints.endpoint import Endpoint
 
 
+class Attempt(Endpoint):
+    endpoint = 'attempt'
+
+
 class Discord(Endpoint):
     endpoint = 'discord'
+    attempt = Attempt()
 
 
 class Bot(Endpoint):

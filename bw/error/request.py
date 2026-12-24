@@ -22,7 +22,7 @@ class CannotReachBwBackend(Exception):
 
 class DidNotLoginError(Exception):
     def __init__(self):
-        super().__init__('User could not retrieve access code (Recieved 404)')
+        super().__init__('Discord login access code is not available')
 
 
 class LoginGuardFailed(Exception):

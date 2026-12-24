@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import secrets
 
 import aiohttp
 import discord
@@ -21,7 +20,6 @@ from bw.session.api import SessionApi
 from bw.session.oauth import OAuthSession
 from bw.session.types import DiscordSnowflake
 from bw.state import State
-from bw.utils import backoff
 
 logger = logging.getLogger('bw.potbot.command')
 
@@ -64,28 +62,25 @@ class Authentication(commands.Cog, name='Authentication'):
 
     async def internal_login_oauth(self, followup: discord.Webhook | discord.Thread, user_id: DiscordSnowflake) -> OAuthSession:
         logger.info(f'Attempting new login for {user_id}')
-        state = secrets.token_urlsafe(64)[:32]
-        if isinstance(followup, discord.Webhook):
-            use_ephemeral = followup.type == discord.WebhookType.application
-        else:
-            use_ephemeral = False
-
-        logger.info('sending login link')
-        if isinstance(followup, discord.Webhook):
-            await followup.send(embed=login_with_discord(state), ephemeral=use_ephemeral)
-        else:
-            await followup.send(embed=login_with_discord(state))
-
-        logger.info('waiting for user...')
-        await asyncio.sleep(4)
-
-        @backoff(delay=1, retries=15, max_delay=9)
-        async def get_code(state: str) -> str:
-            logger.info('attempting getting access code')
-            return (await Interface().auth_get_access_code(state)).get('access_code', '')
-
+        interface = Interface()
         try:
-            access_code = await get_code(state)
+            state, timeout_seconds = await interface.auth_start_discord_attempt()
+            async with asyncio.timeout(timeout_seconds):
+                embed = login_with_discord(state)
+                if isinstance(followup, discord.Webhook):
+                    await followup.send(embed=embed, ephemeral=followup.type == discord.WebhookType.application)
+                else:
+                    await followup.send(embed=embed)
+
+                while True:
+                    try:
+                        access_code = (await interface.auth_get_access_code(state))['access_code']
+                    except DidNotLoginError:
+                        await asyncio.sleep(2)
+                    else:
+                        break
+        except TimeoutError as e:
+            raise DidNotLoginError() from e
         except aiohttp.ClientResponseError as e:
             raise CannotLogin(str(e)) from e
 
