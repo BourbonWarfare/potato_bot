@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import random
 
 import aiohttp
 import discord
@@ -21,8 +20,14 @@ from bw.session.api import SessionApi
 from bw.session.oauth import OAuthSession
 from bw.session.types import DiscordSnowflake
 from bw.state import State
+from bw.utils import backoff
 
 logger = logging.getLogger('bw.potbot.command')
+
+
+@backoff(delay=1, retries=None, max_delay=9, retry_on=DidNotLoginError, wait_first=True, jitter_fraction=0.25)
+async def _get_discord_access_code(interface: Interface, state: str) -> str:
+    return (await interface.auth_get_access_code(state))['access_code']
 
 
 class Authentication(commands.Cog, name='Authentication'):
@@ -73,16 +78,7 @@ class Authentication(commands.Cog, name='Authentication'):
                 else:
                     await followup.send(embed=embed)
 
-                poll_delay = 1.0
-                while True:
-                    # Stagger even the first poll so simultaneous logins don't bunch up.
-                    await asyncio.sleep(random.uniform(0.75 * poll_delay, poll_delay))
-                    try:
-                        access_code = (await interface.auth_get_access_code(state))['access_code']
-                    except DidNotLoginError:
-                        poll_delay = min(poll_delay * 2, 9.0)
-                    else:
-                        break
+                access_code = await _get_discord_access_code(interface, state)
         except TimeoutError as e:
             raise DidNotLoginError() from e
         except aiohttp.ClientResponseError as e:

@@ -6,25 +6,43 @@ import re
 from typing import Any
 
 
-def backoff(delay=2, retries=3, max_delay=float('inf')):
+def backoff(
+    delay: float = 2,
+    retries: int | None = 3,
+    max_delay: float = float('inf'),
+    *,
+    retry_on: type[Exception] | tuple[type[Exception], ...] = Exception,
+    wait_first: bool = False,
+    jitter_fraction: float | None = None,
+):
+    """Retry with exponential delays. Use retries=None with an external deadline.
+
+    Set jitter_fraction to randomize below the delay cap instead of adding legacy jitter above it.
+    """
+
     def decorator(func):
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
-            current_retry = 0
+            failures = 0
             current_delay = delay
-            while current_retry < retries:
+            while retries is None or failures < retries:
+                if wait_first or failures:
+                    if jitter_fraction is None:
+                        wait = current_delay + random.random() * delay
+                    else:
+                        cap = min(current_delay, max_delay)
+                        wait = random.uniform(cap * (1 - jitter_fraction), cap)
+                    await asyncio.sleep(wait)
+                    current_delay = min(current_delay * 2, max_delay)
+
                 try:
                     if asyncio.iscoroutinefunction(func):
                         return await func(*args, **kwargs)
-                    else:
-                        return func(*args, **kwargs)
-                except Exception as e:
-                    current_retry += 1
-                    if current_retry >= retries:
-                        raise e
-                    await asyncio.sleep(current_delay + random.random() * delay)
-                    current_delay *= 2
-                    current_delay = min(current_delay, max_delay)
+                    return func(*args, **kwargs)
+                except retry_on:
+                    failures += 1
+                    if retries is not None and failures >= retries:
+                        raise
 
         return wrapper
 

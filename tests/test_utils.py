@@ -1,6 +1,8 @@
+import asyncio
+
 import pytest
 
-from bw.utils import levenshtein_distance, orbat_diff_to_string, orbat_to_string, recruits_in_orbats, strip_emoji
+from bw.utils import backoff, levenshtein_distance, orbat_diff_to_string, orbat_to_string, recruits_in_orbats, strip_emoji
 
 
 def member(name: str, steam_id: str, *, is_member: bool = True) -> dict:
@@ -23,9 +25,7 @@ def simple_orbat():
 
 @pytest.fixture
 def leader_change_orbats():
-    starting_orbat = {
-        'groups': [group('Alpha', 'WEST', '1', [member('Old Lead', '1'), member('Rifleman', '2')])]
-    }
+    starting_orbat = {'groups': [group('Alpha', 'WEST', '1', [member('Old Lead', '1'), member('Rifleman', '2')])]}
     final_orbat = {
         'groups': [group('Alpha', 'WEST', '2', [member('Old Lead', '1'), member('New Lead', '2'), member('Medic', '3')])]
     }
@@ -36,11 +36,44 @@ def leader_change_orbats():
 def recruit_orbats():
     first = {'groups': [group('Alpha', 'WEST', '1', [member('Zulu', '1', is_member=False)])]}
     second = {
-        'groups': [
-            group('Bravo', 'WEST', '2', [member('Alpha', '2', is_member=False), member('Zulu', '1', is_member=False)])
-        ]
+        'groups': [group('Bravo', 'WEST', '2', [member('Alpha', '2', is_member=False), member('Zulu', '1', is_member=False)])]
     }
     return first, second
+
+
+@pytest.mark.asyncio
+async def test__backoff__defaults_to_three_attempts_and_no_initial_wait(mocker):
+    events = []
+
+    async def sleep(delay):
+        events.append(delay)
+
+    mocker.patch.object(asyncio, 'sleep', side_effect=sleep)
+
+    @backoff()
+    async def operation():
+        events.append('attempt')
+        raise ValueError('not ready')
+
+    with pytest.raises(ValueError):
+        await operation()
+
+    first, delay_one, second, delay_two, third = events
+    assert first == second == third == 'attempt'
+    assert 2 <= delay_one <= 4
+    assert 4 <= delay_two <= 6
+
+
+@pytest.mark.asyncio
+async def test__backoff__does_not_retry_errors_outside_retry_on(mocker):
+    operation = mocker.Mock(side_effect=ValueError('not retryable'))
+    mocker.patch.object(asyncio, 'sleep', new_callable=mocker.AsyncMock)
+    wrapped = backoff(retries=2, retry_on=TimeoutError)(operation)
+
+    with pytest.raises(ValueError):
+        await wrapped()
+
+    operation.assert_called_once_with()
 
 
 def test__strip_emoji__removes_emoji():
