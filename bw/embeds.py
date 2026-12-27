@@ -215,7 +215,7 @@ def arma_server_not_found(user: discord.abc.User, server: str) -> discord.Embed:
 def arma_verification_failed(error: str) -> discord.Embed:
     return discord.Embed(
         title='Failed to verify Arma server',
-        description=error,
+        description=f'The following error occured while trying to validate the server: ```{error}```',
         colour=ENVIRONMENT.embed_colour_staff(),
     )
 
