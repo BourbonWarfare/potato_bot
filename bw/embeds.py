@@ -212,6 +212,14 @@ def arma_server_not_found(user: discord.abc.User, server: str) -> discord.Embed:
     )
 
 
+def arma_verification_failed(error: str) -> discord.Embed:
+    return discord.Embed(
+        title='Failed to verify Arma server',
+        description=error,
+        colour=ENVIRONMENT.embed_colour_staff(),
+    )
+
+
 def arma_server_unresponsive(user: discord.abc.User, server: str) -> discord.Embed:
     return discord.Embed(
         title='ARMA server Unresponsive',
