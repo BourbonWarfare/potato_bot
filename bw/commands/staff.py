@@ -19,7 +19,7 @@ from bw.commands.utils import (
     user_interface_from_interaction,
 )
 from bw.environment import ENVIRONMENT
-from bw.error import CannotReachBwBackend, CannotReachDiscord, RefreshFailed
+from bw.error import CannotReachBwBackend, CannotReachDiscord, RefreshFailed, ResponseError
 from bw.events.broker import global_event_broker
 from bw.events.decoder import ServerSentEvent
 from bw.state import State
@@ -47,19 +47,21 @@ class RemoteAdminChoices(StrEnum):
 
 
 def server_operation_error_embed(
-    error: aiohttp.ClientResponseError,
+    error: aiohttp.ClientResponseError | ResponseError,
     user: discord.abc.User,
     operation: str,
     server: str,
 ) -> discord.Embed:
-    if error.status in {401, 403}:
+    response = error.exception if isinstance(error, ResponseError) else error
+    if response.status in {401, 403}:
         return embeds.not_permitted()
-    if error.status == 404:
+    if response.status == 404:
         return embeds.arma_server_not_found(user, server)
-    if error.status == 409:
-        return embeds.arma_verification_failed(error.message)
-    if error.status >= 500:
-        return embeds.server_management_failure(error.message)
+    if response.status == 409:
+        detail = error.body.strip() if isinstance(error, ResponseError) else ''
+        return embeds.arma_verification_failed(detail or response.message)
+    if response.status >= 500:
+        return embeds.server_management_failure(response.message)
     return embeds.failed_arma_server_operation(user, operation, server)
 
 
@@ -242,7 +244,7 @@ class Staff(commands.Cog, name='Staff Commands'):
         embed = None
         try:
             response = await perform(option=update_option, server=server)
-        except aiohttp.ClientResponseError as e:
+        except (aiohttp.ClientResponseError, ResponseError) as e:
             logger.warning(f'User {interaction.user} failed to update server: {e}')
             embed = server_operation_error_embed(e, interaction.user, update_option, server)
         except RefreshFailed as e:

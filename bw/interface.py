@@ -217,7 +217,7 @@ class User(Interface):
                 request = getattr(session, method)
                 async with request(url, headers=headers, **kwargs) as response:
                     try:
-                        err_body = await response.text() if response_error else ''
+                        err_body = await response.text() if response_error and response.status >= 400 else ''
                         response.raise_for_status()
                     except aiohttp.ClientResponseError as e:
                         if e.status == 401 and retry_unauthorized:
@@ -289,7 +289,9 @@ class User(Interface):
         return await self._json('post', server_url(Root.get().api.v1.server_ops.arma.server.var(server).restart.resolve()))
 
     async def update_arma_server(self, server: str) -> dict:
-        return await self._json('post', server_url(Root.get().api.v1.server_ops.arma.server.var(server).update.resolve()))
+        return await self._json(
+            'post', server_url(Root.get().api.v1.server_ops.arma.server.var(server).update.resolve()), response_error=True
+        )
 
     async def update_arma_mod_by_id(self, workshop_id: int):
         await self._empty(
@@ -311,7 +313,10 @@ class User(Interface):
             return {'affected_servers': affected_servers, 'updated_mods': updated_mods}
 
         return await self._request(
-            'post', server_url(Root.get().api.v1.server_ops.arma.server.var(server).update_mods.resolve()), parser=parser
+            'post',
+            server_url(Root.get().api.v1.server_ops.arma.server.var(server).update_mods.resolve()),
+            parser=parser,
+            response_error=True,
         )
 
     async def get_arma_server_status(self, server: str) -> dict:
