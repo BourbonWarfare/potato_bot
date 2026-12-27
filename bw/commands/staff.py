@@ -57,7 +57,7 @@ def server_operation_error_embed(
     if error.status == 404:
         return embeds.arma_server_not_found(error.message)
     if error.status == 409:
-        return embeds.verification_failed()
+        return embeds.arma_verification_failed()
     if error.status >= 500:
         return embeds.server_management_failure(error.message)
     return embeds.failed_arma_server_operation(user, operation, server)
