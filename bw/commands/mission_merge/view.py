@@ -3,43 +3,25 @@ import logging
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import cast
-from urllib.parse import urlencode, urljoin
 
 import discord
 from aiohttp import ClientResponseError
 
+from bw.commands.mission_merge.messages import (
+    MERGE_UNAVAILABLE,
+    MERGE_UNCERTAIN,
+    SIGN_IN_AGAIN,
+    THREADS_PENDING,
+    merge_rejection,
+    mission_link,
+)
 from bw.discord.api import ReconciledThread
-from bw.environment import ENVIRONMENT
-from bw.error import CannotLogin, NoSuchSession, RefreshFailed
-from bw.interface import User, server_url
+from bw.error import CannotLogin, NoSuchSession, RefreshFailed, ResponseError
+from bw.interface import User
 from bw.missions.types import MissionUuid
 from bw.state import State
 
 logger = logging.getLogger('bw.potbot.command')
-
-
-def _mission_link(server: str, uuid: MissionUuid) -> str:
-    path = f'/missions/{uuid}?{urlencode({"server": server})}'
-    try:
-        return urljoin(ENVIRONMENT.discord_oauth_redirect_uri(), path)
-    except NotImplementedError:
-        return server_url(path)
-
-
-def _rejection(error: ClientResponseError) -> str | None:
-    if error.status == 404 and error.headers and 'text/html' in error.headers.get('Content-Type', ''):
-        return 'The backend merge endpoint is not available yet. Ask an operator to check the deployment.'
-    return {
-        400: 'The backend rejected the request. Check the server and select two distinct mission UUIDs.',
-        401: 'Your login expired. Run the command again to sign in.',
-        403: 'The backend denied the merge. You must own both missions or have its mission-merge role grant.',
-        404: 'A source mission is unavailable on that server. Check both UUIDs and the selected server.',
-        405: 'The backend merge endpoint is not available yet. Ask an operator to check the deployment.',
-        409: (
-            'The backend found a conflict. Both missions must still be active and have the same recorded uploader '
-            'and mission type.'
-        ),
-    }.get(error.status)
 
 
 class MissionMergeView(discord.ui.View):
@@ -111,28 +93,30 @@ class MissionMergeView(discord.ui.View):
             logger.warning('Could not verify merge forum before POST (%s)', type(err).__name__)
             ready = False
         if not ready:
-            await interaction.followup.send(
-                'Mission merging is disabled or the forum tag is no longer configured.', ephemeral=True
-            )
+            await interaction.followup.send(MERGE_UNAVAILABLE, ephemeral=True)
             return
         try:
             result = await self.interface.merge_missions(self.server, self.sources)
-        except ClientResponseError as err:
-            reason = _rejection(err)
-            if reason is not None:
+        except (ClientResponseError, ResponseError) as err:
+            response = err.exception if isinstance(err, ResponseError) else err
+            rejection = merge_rejection(response, err.body if isinstance(err, ResponseError) else '')
+            if rejection is not None:
+                message, reason = rejection
                 logger.info(
-                    'Mission merge rejected (%s): actor=%s server=%s sources=%s',
-                    err.status,
+                    'Mission merge rejected: status=%s reason=%s actor=%s server=%s sources=%s',
+                    response.status,
+                    reason,
                     self.actor_id,
                     self.server,
                     self.sources,
                 )
-                await interaction.followup.send(reason, ephemeral=True)
+                await interaction.followup.send(message, ephemeral=True)
                 return
-            await self._unknown_outcome(interaction, err)
+            await self._unknown_outcome(interaction, response)
             return
-        except (CannotLogin, NoSuchSession, RefreshFailed):
-            await interaction.followup.send('Could not refresh your login. Run the command again to sign in.', ephemeral=True)
+        except (CannotLogin, NoSuchSession, RefreshFailed) as err:
+            logger.info('Merge sign-in failed: actor=%s server=%s (%s)', self.actor_id, self.server, type(err).__name__)
+            await interaction.followup.send(SIGN_IN_AGAIN, ephemeral=True)
             return
         except Exception as err:
             await self._unknown_outcome(interaction, err)
@@ -157,33 +141,31 @@ class MissionMergeView(discord.ui.View):
             logger.warning(
                 'Mission merge cleanup pending: server=%s canonical=%s (%s)', self.server, canonical, type(err).__name__
             )
-        label = 'Missions merged; Discord thread cleanup pending.' if pending else 'Missions merged.'
+        label = THREADS_PENDING if pending else 'Missions merged.'
         await interaction.followup.send(
-            f'{label} [{canonical}]({_mission_link(self.server, canonical)}) ({result.iteration_count} iterations){thread_link}',
+            f'{label} [{canonical}]({mission_link(self.server, canonical)}) ({result.iteration_count} iterations){thread_link}',
             ephemeral=True,
         )
 
     async def _unknown_outcome(self, interaction: discord.Interaction, error: Exception) -> None:
         logger.warning(
-            'Unknown merge outcome: actor=%s server=%s sources=%s (%s)',
+            'Unknown merge outcome: actor=%s server=%s sources=%s error=%s status=%s',
             self.actor_id,
             self.server,
             self.sources,
             type(error).__name__,
+            getattr(error, 'status', None),
         )
-        note = (
-            'The merge outcome is unknown. I did not retry. '
-            'Ask an operator to check lineage for both source UUIDs before trying again.'
-        )
+        note = MERGE_UNCERTAIN
         try:
             reader = User(State.state.api_client)
             first, second = await asyncio.gather(*(reader.merge_lineage(self.server, uuid) for uuid in self.sources))
             if first.mission_uuid == second.mission_uuid:
                 current = first.mission_uuid
                 note = (
-                    f'Both sources now resolve to [{current}]({_mission_link(self.server, current)}). '
-                    'They were merged, but I cannot confirm which request did it. I did not retry.'
+                    f'The missions are already together: [View merged mission]({mission_link(self.server, current)}). '
+                    "I can't tell whether this request merged them."
                 )
-        except Exception:
-            pass  # A read failure is not evidence that the merge failed.
+        except Exception as err:
+            logger.info('Could not check merge lineage: server=%s sources=%s (%s)', self.server, self.sources, type(err).__name__)
         await interaction.followup.send(note, ephemeral=True)

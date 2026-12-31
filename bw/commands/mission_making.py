@@ -6,7 +6,8 @@ from aiohttp import ClientResponseError
 from discord import ForumChannel, app_commands
 from discord.ext import commands
 
-from bw.commands.mission_merge import MissionMergeView
+from bw.commands.mission_merge.messages import MERGE_UNAVAILABLE, SIGN_IN_AGAIN
+from bw.commands.mission_merge.view import MissionMergeView
 from bw.commands.modals.mission_making import MissionUploadModal
 from bw.commands.utils import arma_servers_autocomplete, cached_user_interface, user_interface_from_interaction
 from bw.discord.api import DiscordApi, ReconciledThread, merged_tag, pending_reconciliations, queue_reconciliation
@@ -67,24 +68,41 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             raise MisconfiguredForumChannel(f'Channel {forum_id} is not a mission forum')
         return channel
 
-    def _merge_ready(self, interaction: discord.Interaction) -> bool:
-        if not ENVIRONMENT.mission_merge_enabled() or interaction.guild_id is None:
-            return False
+    def _merge_unavailable(self, interaction: discord.Interaction) -> str | None:
+        if not ENVIRONMENT.mission_merge_enabled():
+            return 'merge command disabled'
+        if interaction.guild_id is None:
+            return 'requested outside a guild'
         try:
             forum = self._forum()
-        except MisconfiguredForumChannel:
-            return False
-        return interaction.guild_id == forum.guild.id and merged_tag(forum) is not None
+        except MisconfiguredForumChannel as err:
+            return str(err)
+        if interaction.guild_id != forum.guild.id:
+            return f'wrong guild for mission forum {forum.id}'
+        if merged_tag(forum) is None:
+            return f'missing or invalid merge tag for forum {forum.id}'
+        return None
+
+    def _merge_ready(self, interaction: discord.Interaction) -> bool:
+        return self._merge_unavailable(interaction) is None
 
     async def _confirm_ready(self, interaction: discord.Interaction) -> bool:
-        if not self._merge_ready(interaction):
+        unavailable = self._merge_unavailable(interaction)
+        if unavailable is not None:
+            logger.info(
+                'Merge confirmation blocked: actor=%s guild=%s reason=%s', interaction.user.id, interaction.guild_id, unavailable
+            )
             return False
         forum = self._forum()
         try:
             current = await forum.guild.fetch_channel(forum.id)
-        except discord.HTTPException:
+        except discord.HTTPException as err:
+            logger.warning('Could not verify mission forum %s before merge: Discord status=%s', forum.id, err.status)
             return False
-        return isinstance(current, ForumChannel) and current.guild.id == interaction.guild_id and merged_tag(current) is not None
+        if not isinstance(current, ForumChannel) or current.guild.id != interaction.guild_id or merged_tag(current) is None:
+            logger.warning('Live channel %s is not the expected forum or no longer has the configured merge tag', forum.id)
+            return False
+        return True
 
     async def reconcile_merge(self, server: str, uuid: MissionUuid) -> ReconciledThread:
         try:
@@ -98,37 +116,50 @@ class MissionMaking(commands.Cog, name='Mission Making'):
     @mission_thread.command(name='merge', description='Merge two missions and archive their old discussion threads')
     async def merge(self, interaction: discord.Interaction, server: str, first: str, second: str):
         """Confirm an ordered merge before submitting it with the invoker's backend session."""
-        if not self._merge_ready(interaction):
-            await interaction.response.send_message(
-                'Mission merging is not available here. Use the guild with the configured mission forum and merge tag.',
-                ephemeral=True,
+        unavailable = self._merge_unavailable(interaction)
+        if unavailable is not None:
+            logger.info(
+                'Merge command blocked: actor=%s guild=%s reason=%s', interaction.user.id, interaction.guild_id, unavailable
             )
+            await interaction.response.send_message(MERGE_UNAVAILABLE, ephemeral=True)
             return
         try:
             primary, other = MissionUuid(first.strip()), MissionUuid(second.strip())
         except ValueError:
-            await interaction.response.send_message('Select or paste two valid mission UUIDs.', ephemeral=True)
+            logger.info('Merge command input rejected: actor=%s reason=invalid mission UUID', interaction.user.id)
+            await interaction.response.send_message(
+                'Choose both missions from the suggestions, or paste their mission IDs.', ephemeral=True
+            )
             return
         selected = await _server_name(server)
         if selected is None or primary == other:
-            await interaction.response.send_message('Select a configured server and two distinct missions.', ephemeral=True)
+            logger.info(
+                'Merge command input rejected: actor=%s reason=%s',
+                interaction.user.id,
+                'unknown server' if selected is None else 'duplicate mission UUID',
+            )
+            await interaction.response.send_message('Choose a server and two different missions.', ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             interface = await user_interface_from_interaction(interaction)
         except Exception as err:
             logger.info('Could not load merge login for Discord user %s (%s)', interaction.user.id, type(err).__name__)
-            await interaction.followup.send('Could not sign in to the backend. Run the command again to log in.', ephemeral=True)
+            await interaction.followup.send(f"I couldn't sign you in. {SIGN_IN_AGAIN}", ephemeral=True)
             return
         try:
             if not await interface.mission_merge_available():
-                await interaction.followup.send('The backend merge endpoint is not available yet.', ephemeral=True)
+                logger.warning('Backend did not advertise the merge POST: server=%s', selected)
+                await interaction.followup.send(MERGE_UNAVAILABLE, ephemeral=True)
                 return
         except Exception as err:
-            logger.warning('Could not check backend merge endpoint (%s)', type(err).__name__)
-            await interaction.followup.send(
-                'Could not confirm that the backend merge endpoint is available. No merge was requested.', ephemeral=True
+            logger.warning(
+                'Could not check backend merge endpoint: server=%s error=%s status=%s',
+                selected,
+                type(err).__name__,
+                getattr(err, 'status', None),
             )
+            await interaction.followup.send(MERGE_UNAVAILABLE, ephemeral=True)
             return
 
         async def title(uuid: MissionUuid) -> str:
@@ -136,6 +167,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
                 info = await interface.mission_information(uuid, server=selected)
                 return discord.utils.escape_markdown(info.title)[:300] or '(Untitled)'
             except ClientResponseError as err:
+                logger.info('Could not read title for %s/%s: status=%s', selected, uuid, err.status)
                 if err.status in (403, 404, 409):
                     return '(Title unavailable)'
                 raise
@@ -144,14 +176,14 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             first_title, second_title = await title(primary), await title(other)
         except Exception as err:
             logger.info('Could not read mission titles for %s/%s, %s (%s)', selected, primary, other, type(err).__name__)
-            await interaction.followup.send('Could not read mission information. Check your login and try again.', ephemeral=True)
+            await interaction.followup.send("I couldn't load the mission details. Please try again in a moment.", ephemeral=True)
             return
         view = MissionMergeView(
             interaction.user.id, interface, selected, primary, other, self._confirm_ready, self.reconcile_merge
         )
         view.message = await interaction.followup.send(
             f'Merge these missions on `{selected}`?\n'
-            f'**First (primary, supplies metadata):** {first_title} (`{primary}`)\n'
+            f'**First (keeps its mission details):** {first_title} (`{primary}`)\n'
             f'**Second:** {second_title} (`{other}`)\n\n'
             'This combines and renumbers both histories. A new thread will link to the old threads, '
             'which will be archived, locked and tagged. This cannot be undone with a command.',

@@ -425,6 +425,7 @@ class User(Interface):
             parser=parser,
             json=payload,
             retry_unauthorized=False,
+            response_error=True,
             allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=20),
         )

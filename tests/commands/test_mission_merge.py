@@ -1,6 +1,7 @@
 # ruff: noqa: F401, F811
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from aiohttp import ClientResponseError
 
 from bw.commands.mission_making import MissionMaking
 from bw.discord.api import ReconciledThread
-from bw.error import ConfigurationKeyNotPresent
+from bw.error import ConfigurationKeyNotPresent, ResponseError
 from bw.missions.response import MergeCandidate, MissionLineageResponse, MissionMergeResponse
 from bw.missions.types import MissionUuid
 from tests.fixtures.discord_objects import FakeBot, FakeForumChannel, FakeForumTag, FakeThread
@@ -41,8 +42,10 @@ def setup(mocker, sample_mission):
     mocker.patch('bw.discord.api.ENVIRONMENT.mission_merged_tag_id', return_value=tag.id)
     mocker.patch('bw.commands.mission_making.global_event_broker')
     mocker.patch('bw.commands.mission_making.ForumChannel', FakeForumChannel)
-    mocker.patch('bw.commands.mission_merge.State')
-    mocker.patch('bw.commands.mission_merge.ENVIRONMENT.discord_oauth_redirect_uri', return_value='https://example.test/auth')
+    mocker.patch('bw.commands.mission_merge.view.State')
+    mocker.patch(
+        'bw.commands.mission_merge.messages.ENVIRONMENT.discord_oauth_redirect_uri', return_value='https://example.test/auth'
+    )
 
     @asynccontextmanager
     async def servers():
@@ -86,7 +89,7 @@ async def test__mission_thread_merge__only_posts_once_after_confirmation(setup, 
     assert request.response.defer.await_args.kwargs['ephemeral']
     confirmation = request.followup.send.await_args.args[0]
     assert confirmation.index('First title') < confirmation.index('Second title')
-    assert 'primary' in confirmation and 'renumbers' in confirmation
+    assert 'keeps its mission details' in confirmation and 'renumbers' in confirmation
     assert view.confirm.style == discord.ButtonStyle.danger
     assert request.followup.send.await_args.kwargs['ephemeral']
     interface.merge_missions.assert_not_awaited()
@@ -173,7 +176,15 @@ async def test__mission_thread_merge__does_not_offer_confirmation_without_backen
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'status, explanation', [(400, 'rejected'), (401, 'expired'), (403, 'denied'), (404, 'unavailable'), (409, 'mission type')]
+    'status, explanation',
+    [
+        (400, 'two different missions'),
+        (401, 'sign-in expired'),
+        (403, 'permission'),
+        (404, "couldn't find"),
+        (405, 'not available'),
+        (409, "can't be merged"),
+    ],
 )
 async def test__mission_thread_merge__shows_authoritative_rejections(setup, mocker, status, explanation):
     cog, _, interface, _, _ = setup
@@ -193,7 +204,7 @@ async def test__mission_thread_merge__lost_response_reads_lineage_without_retry(
     cog, _, interface, _, _ = setup
     view = await invoke(cog, interaction(mocker))
     interface.merge_missions.side_effect = TimeoutError
-    bot_read = mocker.patch('bw.commands.mission_merge.User').return_value
+    bot_read = mocker.patch('bw.commands.mission_merge.view.User').return_value
     bot_read.merge_lineage = mocker.AsyncMock(
         side_effect=[
             MissionLineageResponse('testing', CANONICAL if converged else FIRST, None, []),
@@ -205,8 +216,8 @@ async def test__mission_thread_merge__lost_response_reads_lineage_without_retry(
     interface.merge_missions.assert_awaited_once()
     assert [call.args for call in bot_read.merge_lineage.await_args_list] == [('testing', FIRST), ('testing', SECOND)]
     note = click.followup.send.await_args.args[0]
-    assert 'did not retry' in note
-    assert ('cannot confirm which request' if converged else 'outcome is unknown') in note
+    assert ("can't tell whether this request" if converged else 'ask a moderator to check') in note.lower()
+    assert 'lineage' not in note and 'UUID' not in note
 
 
 @pytest.mark.asyncio
@@ -217,7 +228,29 @@ async def test__mission_thread_merge__post_success_with_discord_failure_is_pendi
     click = interaction(mocker)
     await view.confirm.callback(click)
     interface.merge_missions.assert_awaited_once()
-    assert 'Missions merged; Discord thread cleanup pending' in click.followup.send.await_args.args[0]
+    assert "The missions were merged. The Discord threads haven't all been updated yet." in click.followup.send.await_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'body, reason',
+    [
+        ('Conflict: Missions must have the same mission type', 'different mission types'),
+        ('Unrecognized response with sensitive content', 'unspecified conflict'),
+    ],
+)
+async def test__mission_thread_merge__keeps_backend_details_out_of_discord(setup, mocker, caplog, body, reason):
+    cog, _, interface, _, _ = setup
+    view = await invoke(cog, interaction(mocker))
+    interface.merge_missions.side_effect = ResponseError(body, ClientResponseError(None, (), status=409))
+    click = interaction(mocker)
+    with caplog.at_level(logging.INFO):
+        await view.confirm.callback(click)
+    reply = click.followup.send.await_args.args[0]
+    assert "These missions can't be merged" in reply
+    assert body not in reply and reason not in reply
+    assert f'status=409 reason={reason}' in caplog.text
+    assert body not in caplog.text
 
 
 @pytest.mark.asyncio

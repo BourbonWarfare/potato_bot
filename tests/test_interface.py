@@ -8,6 +8,7 @@ from typing import Any
 import aiohttp
 import pytest
 
+from bw.error import ResponseError
 from bw.interface import BaseClient, User, UserClient, server_url
 from bw.missions.types import IterationUuid, MissionUuid
 from bw.session.oauth import BwSession, OAuthSession
@@ -238,9 +239,9 @@ async def test__mission_merge__sends_ordered_uuids_with_user_bearer(patched_port
 async def test__mission_merge__does_not_retry_unauthorized(patched_port, fake_aiohttp_session, signed_in, mocker):
     session = fake_aiohttp_session(FakeResponse(status=401))
     refresh = mocker.patch.object(signed_in, 'refresh_session')
-    with pytest.raises(aiohttp.ClientResponseError) as err:
+    with pytest.raises(ResponseError) as err:
         await User(signed_in).merge_missions('main', [MissionUuid(uuid.uuid4()), MissionUuid(uuid.uuid4())])
-    assert err.value.status == 401
+    assert err.value.exception.status == 401
     assert len(session.calls) == 1
     refresh.assert_not_awaited()
 
