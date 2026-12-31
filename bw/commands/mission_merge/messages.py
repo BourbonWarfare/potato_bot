@@ -6,17 +6,17 @@ from bw.environment import ENVIRONMENT
 from bw.interface import server_url
 from bw.missions.types import MissionUuid
 
-MERGE_UNAVAILABLE = 'Mission merging is not available right now. If this keeps happening, ask a moderator for help.'
+MERGE_UNAVAILABLE = 'Mission merging is not available right now. If this keeps happening, ask staff for help.'
 SIGN_IN_AGAIN = 'Please run the command again to sign in.'
-MERGE_UNCERTAIN = "I couldn't tell whether the missions were merged. Ask a moderator to check before trying again."
+MERGE_UNCERTAIN = "I couldn't tell whether the missions were merged. Ask staff to check before trying again."
 THREADS_PENDING = "The missions were merged. The Discord threads haven't all been updated yet."
 
 _MESSAGES = {
     400: 'Check the server and choose two different missions.',
     401: f'Your sign-in expired. {SIGN_IN_AGAIN}',
-    403: "You don't have permission to merge these missions. Ask a moderator if you think you should.",
+    403: "You don't have permission to merge these missions. Ask staff if you think you should.",
     404: "I couldn't find one of those missions on that server. Choose the missions again.",
-    409: "These missions can't be merged. Check that you picked the right ones, or ask a moderator for help.",
+    409: "These missions can't be merged. Check that you picked the right ones, or ask staff for help.",
 }
 _CONFLICT_REASONS = {
     'Conflict: Only active missions can be merged': 'non-active source',

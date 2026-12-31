@@ -216,7 +216,7 @@ async def test__mission_thread_merge__lost_response_reads_lineage_without_retry(
     interface.merge_missions.assert_awaited_once()
     assert [call.args for call in bot_read.merge_lineage.await_args_list] == [('testing', FIRST), ('testing', SECOND)]
     note = click.followup.send.await_args.args[0]
-    assert ("can't tell whether this request" if converged else 'ask a moderator to check') in note.lower()
+    assert ("can't tell whether this request" if converged else 'ask staff to check') in note.lower()
     assert 'lineage' not in note and 'UUID' not in note
 
 
