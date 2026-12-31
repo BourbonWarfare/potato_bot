@@ -15,9 +15,13 @@ from bw.error import CannotReachBwBackend, ResponseError
 from bw.error.request import DidNotLoginError
 from bw.missions.response import (
     IterationInformationResponse,
+    MergeCandidate,
     MissionInformationResponse,
+    MissionLineageResponse,
+    MissionMergeResponse,
     MissionTypeResponse,
     MissionUploadResponse,
+    MovedIteration,
 )
 from bw.missions.types import IterationUuid, MissionUuid
 from bw.session.oauth import BwSession, OAuthSession
@@ -360,9 +364,10 @@ class User(Interface):
             **payload, mission=MissionInformationResponse(**mission, mission_type=MissionTypeResponse(**tag))
         )
 
-    async def mission_information(self, mission_uuid: MissionUuid) -> MissionInformationResponse:
+    async def mission_information(self, mission_uuid: MissionUuid, *, server: str | None = None) -> MissionInformationResponse:
+        params = {'server': server} if server is not None else {}
         payload: dict[str, Any] = await self._json(
-            'get', server_url(Root.get().api.v1.missions.mission.mission_id.var(str(mission_uuid)).resolve())
+            'get', server_url(Root.get().api.v1.missions.mission.mission_id.var(str(mission_uuid)).resolve()), params=params
         )
         tag: dict[str, Any] = payload.pop('mission_type')
 
@@ -371,6 +376,101 @@ class User(Interface):
         payload['creation_date'] = datetime.datetime.fromisoformat(payload['creation_date'])
 
         return MissionInformationResponse(**payload, mission_type=MissionTypeResponse(**tag))
+
+    async def mission_merge_available(self) -> bool:
+        """Check whether the deployed backend advertises the merge POST without sending it."""
+
+        async def parser(response):
+            return 'POST' in response.headers.get('Allow', '').replace(' ', '').split(',')
+
+        return await self._request(
+            'options',
+            server_url(Root.get().api.v1.missions.merge.resolve()),
+            parser=parser,
+            retry_unauthorized=False,
+            timeout=aiohttp.ClientTimeout(total=5),
+        )
+
+    async def merge_missions(self, server: str, sources: list[MissionUuid]) -> MissionMergeResponse:
+        """Send exactly one merge POST with this user's own Bearer session, never the bot's."""
+        if not isinstance(self.client, UserClient):
+            raise TypeError('Mission merges require a user session')
+        payload = {'server': server, 'source_mission_uuids': [str(source) for source in sources]}
+
+        async def parser(response):
+            if response.status != 201:
+                raise ValueError('Expected 201 for a mission merge')
+            data = await response.json()
+            result = MissionMergeResponse(
+                server=data['server'],
+                mission_uuid=MissionUuid(data['mission_uuid']),
+                primary_mission_uuid=MissionUuid(data['primary_mission_uuid']),
+                source_mission_uuids=[MissionUuid(value) for value in data['source_mission_uuids']],
+                iteration_count=data['iteration_count'],
+                iterations=[MovedIteration(**row) for row in data['iterations']],
+            )
+            if (
+                result.server != server
+                or result.source_mission_uuids != sources
+                or result.primary_mission_uuid != sources[0]
+                or result.mission_uuid in sources
+                or result.iteration_count != len(result.iterations)
+            ):
+                raise ValueError('Unexpected mission merge response')
+            return result
+
+        return await self._request(
+            'post',
+            server_url(Root.get().api.v1.missions.merge.resolve()),
+            parser=parser,
+            json=payload,
+            retry_unauthorized=False,
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=20),
+        )
+
+    async def merge_candidates(self, server: str, query: str, *, first: MissionUuid | None = None) -> list[MergeCandidate]:
+        """Read autocomplete results as the invoker, without falling back to a service session."""
+        if not isinstance(self.client, UserClient):
+            raise TypeError('Mission suggestions require a user session')
+        params = {'server': server, 'q': query}
+        if first is not None:
+            params['first_mission_uuid'] = str(first)
+        data = await self._json(
+            'get',
+            server_url(Root.get().api.v1.missions.merge_candidates.resolve()),
+            params=params,
+            retry_unauthorized=False,
+            timeout=aiohttp.ClientTimeout(total=2),
+        )
+        return [MergeCandidate(**entry) for entry in data['missions']]
+
+    async def merge_lineage(self, server: str, mission_uuid: MissionUuid) -> MissionLineageResponse:
+        """Resolve an old or current UUID; the bot's read session can use this after a merge."""
+        endpoint = Root.get().api.v1.missions.mission.mission_id.var(str(mission_uuid)).merge_lineage
+        data = await self._json(
+            'get', server_url(endpoint.resolve()), params={'server': server}, timeout=aiohttp.ClientTimeout(total=10)
+        )
+        primary = data['primary_mission_uuid']
+        result = MissionLineageResponse(
+            server=data['server'],
+            mission_uuid=MissionUuid(data['mission_uuid']),
+            primary_mission_uuid=MissionUuid(primary) if primary is not None else None,
+            retired_mission_uuids=[MissionUuid(value) for value in data['retired_mission_uuids']],
+        )
+        if (
+            result.server != server
+            or result.mission_uuid in result.retired_mission_uuids
+            or mission_uuid != result.mission_uuid
+            and mission_uuid not in result.retired_mission_uuids
+            or (
+                result.primary_mission_uuid not in result.retired_mission_uuids
+                if result.retired_mission_uuids
+                else primary is not None
+            )
+        ):
+            raise ValueError('Unexpected mission lineage response')
+        return result
 
     async def get_squad_tag(self) -> dict[str, Any]:
         return await self._json('get', server_url(Root.get().api.v1.user.remark.resolve()))

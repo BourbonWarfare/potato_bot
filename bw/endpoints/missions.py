@@ -1,8 +1,21 @@
 from bw.endpoints.endpoint import Endpoint, VariableEndpoint
 
 
+class Merge(Endpoint):
+    endpoint = 'merge'
+
+
+class MergeCandidates(Endpoint):
+    endpoint = 'merge-candidates'
+
+
+class MergeLineage(Endpoint):
+    endpoint = 'merge-lineage'
+
+
 class MissionId(Endpoint):
     endpoint = VariableEndpoint()
+    merge_lineage = MergeLineage()
 
 
 class Mission(Endpoint):
@@ -33,3 +46,5 @@ class Missions(Endpoint):
     upload = Upload()
     iteration = Iteration()
     mission = Mission()
+    merge = Merge()
+    merge_candidates = MergeCandidates()

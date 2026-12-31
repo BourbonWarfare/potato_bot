@@ -1,5 +1,6 @@
 # ruff: noqa: F401, F811
 
+import datetime
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -7,8 +8,10 @@ from typing import Any
 import aiohttp
 import pytest
 
-from bw.interface import BaseClient, User, server_url
+from bw.interface import BaseClient, User, UserClient, server_url
 from bw.missions.types import IterationUuid, MissionUuid
+from bw.session.oauth import BwSession, OAuthSession
+from bw.session.types import OAuthRefreshToken, OAuthToken, SessionToken
 from tests.fixtures.aiohttp_responses import FakeResponse, fake_aiohttp_session
 from tests.fixtures.responses import (
     SAMPLE_ITERATION_UUID,
@@ -190,3 +193,107 @@ async def test__user__mission_information__non_200_raises(patched_port, fake_aio
 
     with pytest.raises(aiohttp.ClientResponseError):
         await User(StubClient()).mission_information(MissionUuid(SAMPLE_MISSION_UUID))
+
+
+@pytest.fixture
+def signed_in():
+    expiry = datetime.datetime.fromisoformat('2099-01-01T00:00:00')
+    return UserClient(
+        BwSession(SessionToken('invoker-token'), expiry), OAuthSession(OAuthToken('oauth'), OAuthRefreshToken('refresh'), expiry)
+    )
+
+
+@pytest.mark.asyncio
+async def test__mission_merge__sends_ordered_uuids_with_user_bearer(patched_port, fake_aiohttp_session, signed_in):
+    first, second, canonical = [MissionUuid(uuid.uuid4()) for _ in range(3)]
+    response = {
+        'server': 'testing',
+        'mission_uuid': str(canonical),
+        'primary_mission_uuid': str(first),
+        'source_mission_uuids': [str(first), str(second)],
+        'iteration_count': 1,
+        'iterations': [
+            {
+                'source_mission_uuid': str(second),
+                'iteration_uuid': str(SAMPLE_ITERATION_UUID),
+                'old_iteration': 3,
+                'new_iteration': 1,
+            }
+        ],
+    }
+    session = fake_aiohttp_session(FakeResponse(response, status=201))
+    result = await User(signed_in).merge_missions('testing', [first, second])
+    (call,) = session.calls
+    assert call['method'] == 'POST' and call['url'].endswith('/api/v1/missions/merge')
+    assert call['headers'] == {'Authorization': 'Bearer invoker-token'} and not call['allow_redirects']
+    assert call['json'] == {'server': 'testing', 'source_mission_uuids': [str(first), str(second)]}
+    assert result.mission_uuid == canonical and result.iterations[0].source_mission_uuid == second
+    assert result.iterations[0].iteration_uuid == SAMPLE_ITERATION_UUID
+    with pytest.raises(TypeError):
+        await User(StubClient()).merge_missions('testing', [first, second])
+    assert len(session.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test__mission_merge__does_not_retry_unauthorized(patched_port, fake_aiohttp_session, signed_in, mocker):
+    session = fake_aiohttp_session(FakeResponse(status=401))
+    refresh = mocker.patch.object(signed_in, 'refresh_session')
+    with pytest.raises(aiohttp.ClientResponseError) as err:
+        await User(signed_in).merge_missions('main', [MissionUuid(uuid.uuid4()), MissionUuid(uuid.uuid4())])
+    assert err.value.status == 401
+    assert len(session.calls) == 1
+    refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test__mission_merge_available__checks_options_without_post(patched_port, fake_aiohttp_session, signed_in):
+    available = fake_aiohttp_session(FakeResponse(headers={'Allow': 'OPTIONS, POST'}))
+    assert await User(signed_in).mission_merge_available()
+    assert [call['method'] for call in available.calls] == ['OPTIONS']
+
+
+@pytest.mark.asyncio
+async def test__merge_candidates__uses_user_session_and_first_uuid(patched_port, fake_aiohttp_session, signed_in):
+    first, second = [MissionUuid(uuid.uuid4()) for _ in range(2)]
+    session = fake_aiohttp_session(
+        FakeResponse(
+            {
+                'missions': [
+                    {'mission_uuid': str(second), 'title': 'Night Raid', 'creation_date': '2026-01-01T12:00:00'},
+                ]
+            }
+        )
+    )
+    (entry,) = await User(signed_in).merge_candidates('main', 'nigt raid', first=first)
+    assert entry.mission_uuid == second and entry.creation_date.year == 2026
+    (call,) = session.calls
+    assert call['url'].endswith('/api/v1/missions/merge-candidates')
+    assert call['params'] == {'server': 'main', 'q': 'nigt raid', 'first_mission_uuid': str(first)}
+    assert call['headers'] == {'Authorization': 'Bearer invoker-token'}
+
+
+@pytest.mark.asyncio
+async def test__merge_lineage__parses_bot_read_with_server_scope(patched_port, fake_aiohttp_session):
+    old, canonical = [MissionUuid(uuid.uuid4()) for _ in range(2)]
+    session = fake_aiohttp_session(
+        FakeResponse(
+            {
+                'server': 'testing',
+                'mission_uuid': str(canonical),
+                'primary_mission_uuid': str(old),
+                'retired_mission_uuids': [str(old)],
+            }
+        )
+    )
+    result = await User(StubClient()).merge_lineage('testing', old)
+    assert result.mission_uuid == canonical and result.retired_mission_uuids == [old] and result.primary_mission_uuid == old
+    (call,) = session.calls
+    assert call['params'] == {'server': 'testing'}
+    assert call['url'].endswith(f'/api/v1/missions/mission/{old}/merge-lineage')
+
+
+@pytest.mark.asyncio
+async def test__mission_information__sends_server_when_requested(patched_port, fake_aiohttp_session, sample_mission_payload):
+    session = fake_aiohttp_session(FakeResponse(sample_mission_payload))
+    await User(StubClient()).mission_information(MissionUuid(SAMPLE_MISSION_UUID), server='main')
+    assert session.calls[0]['params'] == {'server': 'main'}

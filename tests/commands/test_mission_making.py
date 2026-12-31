@@ -1,18 +1,15 @@
 # ruff: noqa: F401, F811
 
-from unittest.mock import ANY
+from contextlib import asynccontextmanager
 
 import pytest
 
 from bw.commands.mission_making import MissionMaking
+from bw.discord.api import ReconciledThread
 from bw.error import MisconfiguredForumChannel
+from bw.missions.types import MissionUuid
 from tests.fixtures.discord_objects import FakeBot, FakeForumChannel, FakeThread
-from tests.fixtures.events import (
-    cosigned_event,
-    reviewed_event,
-    unknown_event,
-    uploaded_event,
-)
+from tests.fixtures.events import cosigned_event, make_event, reviewed_event, unknown_event, uploaded_event
 from tests.fixtures.responses import sample_iteration, sample_mission, sample_mission_type
 
 FORUM_CHANNEL_ID = 12345
@@ -20,138 +17,68 @@ THREAD_ID = 999
 
 
 @pytest.fixture
-def patched_env(mocker):
-    from bw.environment import ENVIRONMENT
-
-    mocker.patch.object(ENVIRONMENT, 'mission_forum_id', return_value=FORUM_CHANNEL_ID)
-
-
-@pytest.fixture
-def patched_globals(mocker):
-    """Stop MissionMaking.__init__ from registering against the real global broker,
-    and rebind isinstance() targets so our fakes are accepted in place of discord types."""
+def setup_events(mocker, sample_iteration):
+    mocker.patch('bw.commands.mission_making.ENVIRONMENT.mission_forum_id', return_value=FORUM_CHANNEL_ID)
     mocker.patch('bw.commands.mission_making.global_event_broker')
     mocker.patch('bw.commands.mission_making.State')
     mocker.patch('bw.commands.mission_making.ForumChannel', FakeForumChannel)
-    mocker.patch('bw.commands.mission_making.Thread', FakeThread)
+    mocker.patch('bw.commands.mission_making.queue_reconciliation')
+    user = mocker.patch('bw.commands.mission_making.User').return_value
+    user.iteration_information = mocker.AsyncMock(return_value=sample_iteration)
+    thread = FakeThread(id=THREAD_ID)
+    calls = []
 
+    @asynccontextmanager
+    async def mission_thread_for_iteration(state, channel, iteration):
+        calls.append((channel, iteration))
+        yield thread
 
-@pytest.fixture
-def mock_user(mocker, sample_iteration):
-    user_class = mocker.patch('bw.commands.mission_making.User')
-    user_instance = user_class.return_value
-    user_instance.iteration_information = mocker.AsyncMock(return_value=sample_iteration)
-    return user_instance
-
-
-@pytest.fixture
-def mock_discord_api(mocker):
-    api_class = mocker.patch('bw.commands.mission_making.DiscordApi')
-    api_instance = api_class.return_value
-    forum_row = mocker.MagicMock()
-    forum_row.thread_id = THREAD_ID
-    api_instance.get_or_create_mission_thread = mocker.AsyncMock(return_value=forum_row)
-    return api_instance
-
-
-@pytest.fixture
-def forum_thread():
-    return FakeThread(id=THREAD_ID)
-
-
-@pytest.fixture
-def cog(patched_env, patched_globals, mock_user, mock_discord_api, forum_thread):
-    forum_channel = FakeForumChannel()
-    bot = FakeBot(channels={FORUM_CHANNEL_ID: forum_channel, THREAD_ID: forum_thread})
-    return MissionMaking(bot)
+    cog = MissionMaking(FakeBot({FORUM_CHANNEL_ID: FakeForumChannel()}))
+    cog.threads.mission_thread_for_iteration = mission_thread_for_iteration
+    cog.threads.reconcile = mocker.AsyncMock(return_value=ReconciledThread(thread))
+    return cog, thread, user, calls
 
 
 @pytest.mark.asyncio
-async def test__mission_event_handler__non_forum_channel_raises_misconfigured(patched_env, patched_globals, uploaded_event):
-    bot = FakeBot(channels={FORUM_CHANNEL_ID: 'not-a-forum-channel'})
-    cog = MissionMaking(bot)
-
+@pytest.mark.parametrize('channel', [None, 'not a forum'])
+async def test__mission_event_handler__requires_a_forum(setup_events, uploaded_event, channel):
+    cog, thread, _, _ = setup_events
+    cog.bot.channels[FORUM_CHANNEL_ID] = channel
     with pytest.raises(MisconfiguredForumChannel):
         await cog.mission_event_handler(uploaded_event)
+    assert not thread.sent
 
 
 @pytest.mark.asyncio
-async def test__mission_event_handler__channel_missing_raises_misconfigured(patched_env, patched_globals, uploaded_event):
-    bot = FakeBot(channels={})  # get_channel returns None
-    cog = MissionMaking(bot)
-
-    with pytest.raises(MisconfiguredForumChannel):
-        await cog.mission_event_handler(uploaded_event)
-
-
-@pytest.mark.asyncio
-async def test__mission_event_handler__uploaded__posts_iteration_embed(
-    cog, forum_thread, mock_user, mock_discord_api, uploaded_event
+async def test__mission_event_handler__upload_and_review_use_iteration_read(
+    setup_events, uploaded_event, reviewed_event, sample_iteration
 ):
+    cog, thread, user, calls = setup_events
     await cog.mission_event_handler(uploaded_event)
-
-    assert len(forum_thread.sent) == 1
-    assert forum_thread.sent[0].embed is not None
-    assert forum_thread.sent[0].content is None
-
-
-@pytest.mark.asyncio
-async def test__mission_event_handler__uploaded__looks_up_iteration_from_event_data(cog, mock_user, uploaded_event):
-    await cog.mission_event_handler(uploaded_event)
-
-    mock_user.iteration_information.assert_awaited_once()
-    iteration_uuid = mock_user.iteration_information.call_args.args[0]
-    assert str(iteration_uuid) == uploaded_event.data['iteration']
-
-
-@pytest.mark.asyncio
-async def test__mission_event_handler__uploaded__delegates_thread_lookup_to_discord_api(
-    cog, mock_discord_api, sample_iteration, uploaded_event
-):
-    await cog.mission_event_handler(uploaded_event)
-
-    mock_discord_api.get_or_create_mission_thread.assert_awaited_once()
-    _, _, iteration_arg = mock_discord_api.get_or_create_mission_thread.call_args.args
-    assert iteration_arg is sample_iteration
-
-
-@pytest.mark.asyncio
-async def test__mission_event_handler__uploaded__thread_lookup_returns_non_thread_raises(
-    patched_env, patched_globals, mock_user, mock_discord_api, uploaded_event
-):
-    bot = FakeBot(channels={FORUM_CHANNEL_ID: FakeForumChannel(), THREAD_ID: 'not-a-thread'})
-    cog = MissionMaking(bot)
-
-    with pytest.raises(MisconfiguredForumChannel):
-        await cog.mission_event_handler(uploaded_event)
-
-
-@pytest.mark.asyncio
-async def test__mission_event_handler__reviewed__posts_review_notice(
-    cog, forum_thread, mock_user, reviewed_event, sample_iteration
-):
     await cog.mission_event_handler(reviewed_event)
-
-    assert len(forum_thread.sent) == 1
-    message = forum_thread.sent[0]
-    assert message.content is not None
-    assert str(sample_iteration.iteration) in message.content
-    assert message.embed is None
+    assert len(thread.sent) == 2
+    assert thread.sent[0].embed is not None
+    assert str(sample_iteration.iteration) in thread.sent[1].content
+    assert all(iteration is sample_iteration for _, iteration in calls)
+    assert [str(call.args[0]) for call in user.iteration_information.await_args_list] == [uploaded_event.data['iteration']] * 2
 
 
 @pytest.mark.asyncio
-async def test__mission_event_handler__cosigned__is_skipped(cog, forum_thread, mock_user, mock_discord_api, cosigned_event):
+async def test__mission_event_handler__merge_uses_shared_reconciliation(setup_events, sample_mission):
+    cog, thread, user, calls = setup_events
+    event = make_event(
+        'mission', 'merged', {'server': 'main', 'mission_uuid': str(sample_mission.uuid), 'source_mission_uuids': []}
+    )
+    await cog.mission_event_handler(event)
+    assert cog.threads.reconcile.await_args.args[-2:] == ('main', MissionUuid(sample_mission.uuid))
+    user.iteration_information.assert_not_awaited()
+    assert not calls and not thread.sent
+
+
+@pytest.mark.asyncio
+async def test__mission_event_handler__ignores_unhandled_events(setup_events, cosigned_event, unknown_event):
+    cog, thread, user, calls = setup_events
     await cog.mission_event_handler(cosigned_event)
-
-    assert forum_thread.sent == []
-    mock_user.iteration_information.assert_not_awaited()
-    mock_discord_api.get_or_create_mission_thread.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test__mission_event_handler__unknown_event__is_skipped(cog, forum_thread, mock_user, mock_discord_api, unknown_event):
     await cog.mission_event_handler(unknown_event)
-
-    assert forum_thread.sent == []
-    mock_user.iteration_information.assert_not_awaited()
-    mock_discord_api.get_or_create_mission_thread.assert_not_awaited()
+    user.iteration_information.assert_not_awaited()
+    assert not calls and not thread.sent

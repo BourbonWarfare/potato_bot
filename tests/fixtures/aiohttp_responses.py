@@ -10,9 +10,10 @@ import pytest
 class FakeResponse:
     """Async-context-manager stand-in for aiohttp.ClientResponse."""
 
-    def __init__(self, payload: Any = None, status: int = 200):
+    def __init__(self, payload: Any = None, status: int = 200, headers: dict | None = None):
         self._payload = payload
         self.status = status
+        self.headers = headers or {}
 
     async def __aenter__(self):
         return self
@@ -27,6 +28,7 @@ class FakeResponse:
                 history=(),
                 status=self.status,
                 message=f'HTTP {self.status}',
+                headers=self.headers,
             )
 
     async def json(self) -> Any:
@@ -59,6 +61,9 @@ class RecordingSession:
 
     def post(self, url: str, **kwargs):
         return self._record('POST', url, **kwargs)
+
+    def options(self, url: str, **kwargs):
+        return self._record('OPTIONS', url, **kwargs)
 
 
 @pytest.fixture

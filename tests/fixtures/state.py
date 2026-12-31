@@ -14,6 +14,7 @@ from bw.models import Base
 @dataclass
 class FakeState:
     Session: sessionmaker
+    api_client: object = None
 
 
 @pytest.fixture

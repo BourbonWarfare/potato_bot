@@ -5,7 +5,7 @@ import typing
 from dataclasses import dataclass
 from typing import Any
 
-from bw.missions.types import IterationUuid, MissionTypeTag, UserUuid
+from bw.missions.types import IterationUuid, MissionTypeTag, MissionUuid, UserUuid
 
 
 @dataclass
@@ -51,7 +51,7 @@ class MissionTypeResponse(_CoerceFields):
 
 @dataclass
 class MissionInformationResponse(_CoerceFields):
-    uuid: IterationUuid
+    uuid: MissionUuid
     server: str
     creation_date: datetime.datetime
     author_uuid: UserUuid
@@ -76,3 +76,36 @@ class IterationInformationResponse(_CoerceFields):
     bwmf_version: str
     iteration: int
     changelog: dict[str, str]
+
+
+@dataclass
+class MergeCandidate(_CoerceFields):
+    mission_uuid: MissionUuid
+    title: str
+    creation_date: datetime.datetime
+
+
+@dataclass
+class MovedIteration(_CoerceFields):
+    iteration_uuid: IterationUuid
+    source_mission_uuid: MissionUuid
+    old_iteration: int
+    new_iteration: int
+
+
+@dataclass
+class MissionMergeResponse:
+    server: str
+    mission_uuid: MissionUuid
+    primary_mission_uuid: MissionUuid
+    source_mission_uuids: list[MissionUuid]
+    iteration_count: int
+    iterations: list[MovedIteration]
+
+
+@dataclass
+class MissionLineageResponse:
+    server: str
+    mission_uuid: MissionUuid
+    primary_mission_uuid: MissionUuid | None
+    retired_mission_uuids: list[MissionUuid]
