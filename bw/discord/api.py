@@ -65,6 +65,11 @@ def _save_mapping(state: State, server: str, uuid: MissionUuid, thread: Thread) 
         return row
 
 
+def _is_pending(state: State, server: str, uuid: MissionUuid) -> bool:
+    with state.Session.begin() as db:
+        return db.get(MissionThreadJob, (server, uuid)) is not None
+
+
 def _creation_started(state: State, server: str, uuid: MissionUuid) -> bool:
     with state.Session.begin() as db:
         job = db.get(MissionThreadJob, (server, uuid))
@@ -198,10 +203,24 @@ class DiscordApi:
             yield result.thread
 
     async def reconcile(self, state: State, channel: ForumChannel, server: str, uuid: MissionUuid) -> ReconciledThread:
-        """Retry a merge using the bot's read session; never repeat the backend POST."""
-        queue_reconciliation(state, server, uuid)
+        """Attempt cleanup for a new merge; leave previously interrupted work for staff."""
         async with self._locks[server]:
             return await self._reconcile_locked(state, channel, server, uuid)
+
+    async def process_pending(self, state: State, channel: ForumChannel) -> tuple[int, int]:
+        """Try each saved job once, using the bot's read session and current lineage."""
+        jobs = set(pending_reconciliations(state))
+        attempted: set[tuple[str, MissionUuid]] = set()
+        for server, uuid in sorted(jobs):
+            async with self._locks[server]:
+                if not _is_pending(state, server, uuid):
+                    continue  # Another job in the same lineage already finished this one.
+                try:
+                    await self._reconcile_locked(state, channel, server, uuid, attempted=attempted)
+                except Exception as err:
+                    logger.warning('Mission thread retry failed: server=%s mission=%s (%s)', server, uuid, type(err).__name__)
+        remaining = set(pending_reconciliations(state))
+        return len(jobs - remaining), len(remaining)
 
     async def _reconcile_locked(
         self,
@@ -210,8 +229,13 @@ class DiscordApi:
         server: str,
         uuid: MissionUuid,
         iteration: IterationInformationResponse | None = None,
+        *,
+        attempted: set[tuple[str, MissionUuid]] | None = None,
     ) -> ReconciledThread:
         reads = User(state.api_client)
+        request_pending = _is_pending(state, server, uuid)
+        if iteration is None and not request_pending:
+            queue_reconciliation(state, server, uuid)
         while True:
             lineage = await reads.merge_lineage(server, uuid)
             current = lineage.mission_uuid
@@ -220,11 +244,27 @@ class DiscordApi:
                 # Manually queuing an unrelated mission is not a request to create its thread.
                 _complete_jobs(state, server, [uuid])
                 return ReconciledThread(None)
+            if attempted is not None:
+                key = (server, current)
+                if key in attempted:
+                    return ReconciledThread(None, pending=True)
+                attempted.add(key)
+            pending = request_pending or (current != uuid and _is_pending(state, server, current))
+            row = _mapping(state, server, current)
+            if attempted is None and (pending or row is not None):
+                thread = await _mapped_thread(channel, row) if row is not None else None
+                if (await reads.merge_lineage(server, current)).mission_uuid != current:
+                    continue
+                if not pending and iteration is None:
+                    _complete_jobs(state, server, [uuid])
+                return ReconciledThread(thread, pending)
+
             if retired:
                 queue_reconciliation(state, server, current)
-            row, blocked = await self._resolve_mapping(state, channel, reads, server, current)
-            if blocked:
-                raise MisconfiguredForumChannel(f'Unverified legacy mapping for {server}/{current}')
+            if row is None:
+                row, blocked = await self._resolve_mapping(state, channel, reads, server, current)
+                if blocked:
+                    raise MisconfiguredForumChannel(f'Unverified legacy mapping for {server}/{current}')
             if row is None:
                 info = await reads.mission_information(current, server=server)
                 if info.uuid != current:

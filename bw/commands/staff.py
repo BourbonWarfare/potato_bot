@@ -11,6 +11,7 @@ from discord.ext import commands
 
 from bw import embeds
 from bw.commands.discord_utils import require_messageable_channel, require_rdp_channel
+from bw.commands.mission_making import MissionMaking
 from bw.commands.modals.staff import UpdateModView
 from bw.commands.utils import (
     arma_servers_autocomplete,
@@ -19,7 +20,7 @@ from bw.commands.utils import (
     user_interface_from_interaction,
 )
 from bw.environment import ENVIRONMENT
-from bw.error import CannotReachBwBackend, CannotReachDiscord, RefreshFailed, ResponseError
+from bw.error import CannotReachBwBackend, CannotReachDiscord, MisconfiguredForumChannel, RefreshFailed, ResponseError
 from bw.events.broker import global_event_broker
 from bw.events.decoder import ServerSentEvent
 from bw.state import State
@@ -71,6 +72,44 @@ class Staff(commands.Cog, name='Staff Commands'):
         global_event_broker.add_handler(self.arma_server_event_handler, namespace='arma_server', event=None)
         global_event_broker.add_handler(self.cron_event_handler, namespace='cron', event=None)
         global_event_broker.add_handler(self.monitor_event_handler, namespace='monitor', event=None)
+
+    @app_commands.command(name='process_pending', description='Retry pending bot work. Currently retries mission thread updates.')
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_threads=True)
+    async def process_pending(self, interaction: discord.Interaction):
+        """Run saved bot work without submitting any new mission merges."""
+        missions = self.bot.get_cog('Mission Making')
+        try:
+            if not isinstance(missions, MissionMaking):
+                raise MisconfiguredForumChannel('Mission Making cog unavailable')
+            forum = missions.mission_forum()
+        except MisconfiguredForumChannel as err:
+            logger.warning('Cannot process pending work: %s', err)
+            await interaction.response.send_message('Pending work is not available right now.', ephemeral=True)
+            return
+        member = interaction.user
+        if (
+            interaction.guild_id != forum.guild.id
+            or not isinstance(member, discord.Member)
+            or not forum.permissions_for(member).manage_threads
+        ):
+            logger.info('Pending work denied: actor=%s guild=%s', member.id, interaction.guild_id)
+            await interaction.response.send_message('Only staff can process pending work here.', ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            completed, remaining = await missions.process_pending_mission_threads(forum)
+        except Exception as err:
+            logger.warning('Could not process pending work: actor=%s error=%s', member.id, type(err).__name__)
+            await interaction.followup.send("I couldn't check pending work. Please try again in a moment.", ephemeral=True)
+            return
+        logger.info('Processed pending mission threads: actor=%s completed=%s remaining=%s', member.id, completed, remaining)
+        if not completed and not remaining:
+            message = 'No pending mission thread updates.'
+        else:
+            message = f'Mission thread updates: {completed} finished, {remaining} still pending.'
+        await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(
         name='arma',

@@ -10,7 +10,7 @@ from bw.commands.mission_merge.messages import MERGE_UNAVAILABLE, SIGN_IN_AGAIN
 from bw.commands.mission_merge.view import MissionMergeView
 from bw.commands.modals.mission_making import MissionUploadModal
 from bw.commands.utils import arma_servers_autocomplete, cached_user_interface, user_interface_from_interaction
-from bw.discord.api import DiscordApi, ReconciledThread, merged_tag, pending_reconciliations, queue_reconciliation
+from bw.discord.api import DiscordApi, ReconciledThread, merged_tag, queue_reconciliation
 from bw.embeds import cannot_upload_no_servers, get_bwmf
 from bw.embeds import iteration_information as iteration_information_embed
 from bw.environment import ENVIRONMENT
@@ -58,7 +58,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         else:
             await interaction.response.send_modal(modal)
 
-    def _forum(self) -> ForumChannel:
+    def mission_forum(self) -> ForumChannel:
         try:
             forum_id = ENVIRONMENT.mission_forum_id()
         except (ConfigurationKeyNotPresent, ValueError, TypeError) as err:
@@ -74,7 +74,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         if interaction.guild_id is None:
             return 'requested outside a guild'
         try:
-            forum = self._forum()
+            forum = self.mission_forum()
         except MisconfiguredForumChannel as err:
             return str(err)
         if interaction.guild_id != forum.guild.id:
@@ -93,7 +93,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
                 'Merge confirmation blocked: actor=%s guild=%s reason=%s', interaction.user.id, interaction.guild_id, unavailable
             )
             return False
-        forum = self._forum()
+        forum = self.mission_forum()
         try:
             current = await forum.guild.fetch_channel(forum.id)
         except discord.HTTPException as err:
@@ -106,7 +106,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
 
     async def reconcile_merge(self, server: str, uuid: MissionUuid) -> ReconciledThread:
         try:
-            forum = self._forum()
+            forum = self.mission_forum()
         except MisconfiguredForumChannel:
             # Save work even when the forum is unavailable.
             queue_reconciliation(State.state, server, uuid)
@@ -236,14 +236,9 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             choices.append(app_commands.Choice(name=title[: 100 - len(suffix)] + suffix, value=str(item.mission_uuid)))
         return choices
 
-    @commands.Cog.listener('on_ready')
-    async def resume_mission_threads(self) -> None:
-        """Retry persisted reconciliation work after startup or reconnect."""
-        for server, uuid in pending_reconciliations(State.state):
-            try:
-                await self.reconcile_merge(server, uuid)
-            except Exception as err:
-                logger.warning('Pending mission thread recovery for %s/%s (%s)', server, uuid, type(err).__name__)
+    async def process_pending_mission_threads(self, forum: ForumChannel) -> tuple[int, int]:
+        """Run the saved thread jobs using the same locks as live mission events."""
+        return await self.threads.process_pending(State.state, forum)
 
     async def mission_event_handler(self, event: ServerSentEvent) -> None:
         """Use the bot's read session and current lineage, not Discord actions embedded in an SSE event."""
@@ -254,7 +249,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             except Exception as err:
                 logger.warning('Mission merge thread cleanup pending for %s/%s (%s)', server, uuid, type(err).__name__)
         elif event.event in ('uploaded', 'reviewed'):
-            channel = self._forum()
+            channel = self.mission_forum()
             iteration = await User(State.state.api_client).iteration_information(IterationUuid(event.data['iteration']))
             async with self.threads.mission_thread_for_iteration(State.state, channel, iteration) as thread:
                 if event.event == 'uploaded':

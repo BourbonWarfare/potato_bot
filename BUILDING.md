@@ -128,21 +128,23 @@ To get the tag ID, use Discord's `GET /api/v10/channels/<mission_forum_id>` with
 
 In a test guild, set `mission_merge_enabled=true` and restart. Run `/mission_thread merge server:testing first:<uuid> second:<uuid>` as the uploader. Confirm the first mission is the primary. The bot uses the invoker's backend login; no Discord role gives merge access. To delegate merges, assign the optional backend role grant as described in the backend's `BUILDING.md`.
 
-Check that the new thread links to both old threads, that both old threads are archived and locked with the configured tag and their original tags, and that an upload under an old name posts to the new thread. Enable the command in production only after that test. When disabled, the bot still reconciles backend merge notifications and pending work.
+Check that the new thread links to both old threads, that both old threads are archived and locked with the configured tag and their original tags, and that an upload under an old name posts to the new thread. Enable the command in production only after that test. When disabled, the bot still handles new backend merge notifications, and staff can still run `/process_pending`.
 
 ### Recover thread cleanup without another merge
 
 If a response is lost, check both original UUIDs using the backend lineage read on the same server. Do not repeat the POST automatically. If both resolve to the same mission they were merged, but the read cannot tell which request did it. A successful merge can still report that Discord cleanup is pending.
 
-The bot retries saved work on startup and checks lineage again on uploads and reviews. If it missed the notification and there has been no later activity, stop the bot, queue one source or canonical UUID, then restart the single worker:
+Run `/process_pending` in the mission forum's guild to retry saved work. The command requires **Manage Threads** in the configured mission forum. It only handles mission thread updates for now and never submits a merge. It tells staff how many saved jobs finished and how many are still pending. The bot does not retry failed cleanup on startup, uploads, or reviews. Uploads and reviews still check which thread is current, and the first activity after a missed notification can discover the merge.
+
+If the bot missed a notification and no job was saved, stop it, queue one source or canonical UUID, then restart the single worker and run `/process_pending`:
 
 ```sh
 uv run python -m bw.discord.merge_recovery testing 11111111-1111-4111-8111-111111111111
 ```
 
-Check the logs for the server/UUID and thread IDs. Fix missing permissions or tag configuration and retry. If a retired thread already has five tags, a moderator must make room; the bot will not remove an existing tag. If Discord refuses to edit an already archived thread, finish the tag and lock manually and queue a check again. Do not delete the old thread or its mapping. Leave the new thread's `Potato mission:` starter marker in place so an interrupted creation can be recovered.
+Check the logs for the server/UUID and thread IDs. Fix missing permissions or tag configuration and retry. If a retired thread already has five tags, staff must make room; the bot will not remove an existing tag. If Discord refuses to edit an already archived thread, finish the tag and lock manually and queue a check again. Do not delete the old thread or its mapping. Leave the new thread's `Potato mission:` starter marker in place so an interrupted creation can be recovered.
 
-Legacy forum rows start with a NULL `server`. The bot adopts one only if an unambiguous backend read and the original bot-authored opener agree on the server. For an unresolved row, a moderator must verify the thread belongs to the configured forum, then verify its server and UUID using the original upload or discussion and the backend's server-scoped read. If confirmed, stop the bot, back up its database, and set `mission_forums.server` for that exact `thread_id` where `server IS NULL`. Leave ambiguous rows unassigned. If a scoped row already exists, resolve the mismatch manually rather than rebinding either thread. Queue reconciliation after repairs.
+Legacy forum rows start with a NULL `server`. The bot adopts one only if an unambiguous backend read and the original bot-authored opener agree on the server. For an unresolved row, staff must verify the thread belongs to the configured forum, then verify its server and UUID using the original upload or discussion and the backend's server-scoped read. If confirmed, stop the bot, back up its database, and set `mission_forums.server` for that exact `thread_id` where `server IS NULL`. Leave ambiguous rows unassigned. If a scoped row already exists, resolve the mismatch manually rather than rebinding either thread. Queue reconciliation after repairs if it is not already pending, then run `/process_pending`.
 
 ## Run locally
 

@@ -1,4 +1,4 @@
-"""Queue read-only backend reconciliation for the next bot startup."""
+"""Save a missed merge for the next staff /process_pending run."""
 
 import argparse
 
@@ -13,7 +13,7 @@ def main() -> None:
     parser.add_argument('mission_uuid', type=MissionUuid)
     args = parser.parse_args()
     queue_reconciliation(State.state, args.server, args.mission_uuid)
-    print(f'Queued {args.server}/{args.mission_uuid} for mission thread recovery on bot startup.')
+    print(f'Queued {args.server}/{args.mission_uuid}. Run /process_pending in Discord to process it.')
 
 
 if __name__ == '__main__':
