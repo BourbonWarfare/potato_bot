@@ -132,7 +132,8 @@ async def test__reconcile__serializes_normal_events_and_duplicate_merge_requests
 
 
 @pytest.mark.asyncio
-async def test__reconcile__resumes_after_creation_without_mapping_and_follows_later_merges(setup, monkeypatch):
+@pytest.mark.parametrize('legacy_marker', [False, True])
+async def test__reconcile__resumes_after_creation_without_mapping_and_follows_later_merges(setup, monkeypatch, legacy_marker):
     state, channel, backend = setup
     backend.set_merge(C, A, [A, B])
     old = map_thread(state, channel, A, 1)
@@ -147,6 +148,12 @@ async def test__reconcile__resumes_after_creation_without_mapping_and_follows_la
     assert len(channel.create_thread_calls) == 1
     assert pending_reconciliations(state) == [('main', C)]
     middle = channel.guild.threads[999]
+    assert middle.opener.content == f'Mission ID: {C}'
+    if legacy_marker:
+        middle.opener.content = f'Potato mission: `main/{C}`'
+    other_info = await backend.mission_information(C, server='testing')
+    other = FakeThread(2000, opener=FakeMessage(content=f'Mission ID: {C}', embeds=mission_information(other_info)))
+    channel.guild.threads[other.id] = other
     # The original thread auto-archived before the next merge; recover it by its starter marker.
     middle.archived = True
     backend.set_merge(E, D, [A, B, C, D])
@@ -158,6 +165,7 @@ async def test__reconcile__resumes_after_creation_without_mapping_and_follows_la
         f'Previous mission discussion: {middle.jump_url}',
     }
     assert middle.archived and middle.locked and not middle.sent
+    assert not other.archived and not other.edits
     assert saved_mappings(state)[middle.id] == ('main', C, current.id, current.id)
     assert not pending_reconciliations(state)
     await DiscordApi().reconcile(state, channel, 'main', A)  # Out-of-order notification.

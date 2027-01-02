@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from aiohttp import ClientResponseError
-from discord import AllowedMentions, ForumChannel, ForumTag, Thread
+from discord import AllowedMentions, ForumChannel, ForumTag, Message, Thread
 from sqlalchemy import delete, select
 
 import bw.embeds
@@ -107,8 +107,19 @@ async def _mapped_thread(channel: ForumChannel, row: MissionForum) -> Thread:
     return _verify_thread(channel, await channel.guild.fetch_channel(row.thread_id))
 
 
-def _marker(server: str, uuid: MissionUuid) -> str:
-    return f'Potato mission: `{server}/{uuid}`'
+def _marker(uuid: MissionUuid) -> str:
+    return f'Mission ID: {uuid}'
+
+
+def _opener_matches_server(opener: Message, server: str) -> bool:
+    server_lines = [
+        line
+        for embed in opener.embeds
+        if embed.title == '🪖 Mission Information'
+        for line in (embed.description or '').splitlines()
+        if line.startswith('🖥️ Server: ')
+    ]
+    return server_lines == [f'🖥️ Server: {server}']
 
 
 async def _find_created_thread(channel: ForumChannel, server: str, uuid: MissionUuid) -> Thread | None:
@@ -126,7 +137,11 @@ async def _find_created_thread(channel: ForumChannel, server: str, uuid: Mission
         if thread.owner_id != channel.guild.me.id or (found is not None and thread.id == found.id):
             continue
         message = await thread.fetch_message(thread.id)
-        if message.author.id == channel.guild.me.id and message.content == _marker(server, uuid):
+        if message.author.id != channel.guild.me.id:
+            continue
+        if message.content == f'Potato mission: `{server}/{uuid}`' or (
+            message.content == _marker(uuid) and _opener_matches_server(message, server)
+        ):
             if found is not None:
                 raise MisconfiguredForumChannel(f'Multiple mission threads have the marker for {server}/{uuid}')
             found = thread
@@ -152,14 +167,7 @@ async def _legacy_mapping(
     if thread.owner_id != channel.guild.me.id:
         return None, True
     opener = await thread.fetch_message(thread.id)
-    server_lines = [
-        line
-        for embed in opener.embeds
-        if embed.title == '🪖 Mission Information'
-        for line in (embed.description or '').splitlines()
-        if line.startswith('🖥️ Server: ')
-    ]
-    if opener.author.id != channel.guild.me.id or server_lines != [f'🖥️ Server: {server}']:
+    if opener.author.id != channel.guild.me.id or not _opener_matches_server(opener, server):
         return None, True
     with state.Session.begin() as db:
         verified = db.get_one(MissionForum, row.id)
@@ -310,7 +318,7 @@ class DiscordApi:
         _start_creation(state, info.server, info.uuid)
         thread, _ = await channel.create_thread(
             name=name.strip()[:100] or str(info.uuid),
-            content=_marker(info.server, info.uuid),
+            content=_marker(info.uuid),
             embeds=bw.embeds.mission_information(info),
             reason='Automated mission thread creation',
             applied_tags=default_tags,
