@@ -69,8 +69,6 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         return channel
 
     def _merge_unavailable(self, interaction: discord.Interaction) -> str | None:
-        if not ENVIRONMENT.mission_merge_enabled():
-            return 'merge command disabled'
         if interaction.guild_id is None:
             return 'requested outside a guild'
         try:

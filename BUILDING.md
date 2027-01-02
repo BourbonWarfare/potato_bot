@@ -116,19 +116,18 @@ For anything beyond unit tests, you will want both repos running side by side.
 
 Deploy the mission-merge backend first. Back up the bot database and run `uv run alembic upgrade head`. Run **one active bot process** per database and mission forum, including during restarts and deploys; the bot serializes work in that process, not across replicas.
 
-Start with the command disabled. Create the tag in the mission forum settings, then put its ID in the bot's deployment `.env` (or `settings.env`):
+Create the tag in the mission forum settings, then put its ID in that deployment's `.env` (or `settings.env`):
 
 ```env
 mission_forum_id=123456789012345678
 mission_merged_tag_id=234567890123456789
-mission_merge_enabled=false
 ```
 
 To get the tag ID, use Discord's `GET /api/v10/channels/<mission_forum_id>` with bot authentication and read the tag's `id` from `available_tags`. Keep the token out of logs and shared commands. The bot uses the ID, not the tag name. Give the bot **View Channel**, **Send Messages** (to open forum posts), **Send Messages in Threads**, **Embed Links**, **Read Message History**, and **Manage Threads** in that forum. Manage Threads is needed to archive, lock, and apply moderated tags.
 
-In a test guild, set `mission_merge_enabled=true` and restart. Run `/mission_thread merge server:testing first:<uuid> second:<uuid>` as the uploader. Confirm the first mission is the primary. The bot uses the invoker's backend login; no Discord role gives merge access. To delegate merges, assign the optional backend role grant as described in the backend's `BUILDING.md`.
+Deploy to test first. The command is available when the backend merge endpoint is present and the forum and tag are configured. In the test guild, run `/mission_thread merge server:testing first:<uuid> second:<uuid>` as the uploader. Confirm the first mission is the primary. The bot uses the invoker's backend login; no Discord role gives merge access. To delegate merges, assign the optional backend role grant as described in the backend's `BUILDING.md`.
 
-Check that the new thread links to both old threads, that both old threads are archived and locked with the configured tag and their original tags, and that an upload under an old name posts to the new thread. Enable the command in production only after that test. When disabled, the bot still handles new backend merge notifications, and staff can still run `/process_pending`.
+Check that the new thread links to both old threads, that both old threads are archived and locked with the configured tag and their original tags, and that an upload under an old name posts to the new thread. Deploy to production only after that test, using the production forum and tag IDs.
 
 ### Recover thread cleanup without another merge
 

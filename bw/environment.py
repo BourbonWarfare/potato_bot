@@ -73,9 +73,6 @@ class Environment:
         value = GC.get('mission_merged_tag_id')
         return int(value) if value else None
 
-    def mission_merge_enabled(self) -> bool:
-        return (GC.get('mission_merge_enabled') or '').strip().lower() in ('true', '1')
-
     @config_fetch('arma_channel_id', int)
     def arma_channel_id(self, key: str) -> int:
         return GC[key]

@@ -38,7 +38,6 @@ def setup(mocker, sample_mission):
     channel = FakeForumChannel([tag, FakeForumTag('Merged', 88)])
     env = mocker.patch('bw.commands.mission_making.ENVIRONMENT')
     env.mission_forum_id.return_value = channel.id
-    env.mission_merge_enabled.return_value = True
     mocker.patch('bw.discord.api.ENVIRONMENT.mission_merged_tag_id', return_value=tag.id)
     mocker.patch('bw.commands.mission_making.global_event_broker')
     mocker.patch('bw.commands.mission_making.ForumChannel', FakeForumChannel)
@@ -134,7 +133,7 @@ async def test__mission_thread_merge__never_posts_after_cancel_expiry_or_bad_tag
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'failure', ['dm', 'different guild', 'missing tag', 'bad tag', 'wrong forum tag', 'disabled', 'bad uuid', 'same uuid']
+    'failure', ['dm', 'different guild', 'missing tag', 'bad tag', 'wrong forum tag', 'bad uuid', 'same uuid']
 )
 async def test__mission_thread_merge__rejects_bad_input_before_login(setup, mocker, failure):
     cog, channel, interface, login, _ = setup
@@ -151,8 +150,6 @@ async def test__mission_thread_merge__rejects_bad_input_before_login(setup, mock
         mocker.patch('bw.discord.api.ENVIRONMENT.mission_merged_tag_id', side_effect=ValueError)
     elif failure == 'wrong forum tag':
         channel.available_tags = [FakeForumTag('Merged', 88)]
-    elif failure == 'disabled':
-        mocker.patch('bw.commands.mission_making.ENVIRONMENT.mission_merge_enabled', return_value=False)
     elif failure == 'bad uuid':
         args['second'] = '#thread-name'
     elif failure == 'same uuid':
