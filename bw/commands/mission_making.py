@@ -78,7 +78,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         if interaction.guild_id != forum.guild.id:
             return f'wrong guild for mission forum {forum.id}'
         if merged_tag(forum) is None:
-            return f'missing or invalid merge tag for forum {forum.id}'
+            return f'expected exactly one Merged tag in forum {forum.id}'
         return None
 
     def _merge_ready(self, interaction: discord.Interaction) -> bool:
@@ -98,7 +98,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             logger.warning('Could not verify mission forum %s before merge: Discord status=%s', forum.id, err.status)
             return False
         if not isinstance(current, ForumChannel) or current.guild.id != interaction.guild_id or merged_tag(current) is None:
-            logger.warning('Live channel %s is not the expected forum or no longer has the configured merge tag', forum.id)
+            logger.warning('Live channel %s is not the expected forum or does not have exactly one Merged tag', forum.id)
             return False
         return True
 

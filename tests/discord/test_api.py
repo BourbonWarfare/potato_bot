@@ -48,10 +48,9 @@ class Backend:
 @pytest.fixture
 def setup(mocker, in_memory_state, sample_mission):
     backend = Backend(sample_mission)
-    channel = FakeForumChannel([FakeForumTag('Co-Op', 1), FakeForumTag('Merged', 2), FakeForumTag('Merged', 27)])
+    channel = FakeForumChannel([FakeForumTag('Co-Op', 1), FakeForumTag('Merged Earlier', 2), FakeForumTag('Merged', 27)])
     mocker.patch('bw.discord.api.User', return_value=backend)
     mocker.patch('bw.discord.api.Thread', FakeThread)
-    mocker.patch('bw.discord.api.ENVIRONMENT.mission_merged_tag_id', return_value=27)
     return in_memory_state, channel, backend
 
 

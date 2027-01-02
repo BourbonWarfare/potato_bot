@@ -13,7 +13,7 @@ from aiohttp import ClientResponseError
 
 from bw.commands.mission_making import MissionMaking
 from bw.discord.api import ReconciledThread
-from bw.error import ConfigurationKeyNotPresent, ResponseError
+from bw.error import ResponseError
 from bw.missions.response import MergeCandidate, MissionLineageResponse, MissionMergeResponse
 from bw.missions.types import MissionUuid
 from tests.fixtures.discord_objects import FakeBot, FakeForumChannel, FakeForumTag, FakeThread
@@ -34,11 +34,9 @@ def interaction(mocker, *, user=42, guild=42, namespace=None):
 
 @pytest.fixture
 def setup(mocker, sample_mission):
-    tag = FakeForumTag('Merged', 77)
-    channel = FakeForumChannel([tag, FakeForumTag('Merged', 88)])
+    channel = FakeForumChannel([FakeForumTag('Merged', 77), FakeForumTag('Needs Testing', 88)])
     env = mocker.patch('bw.commands.mission_making.ENVIRONMENT')
     env.mission_forum_id.return_value = channel.id
-    mocker.patch('bw.discord.api.ENVIRONMENT.mission_merged_tag_id', return_value=tag.id)
     mocker.patch('bw.commands.mission_making.global_event_broker')
     mocker.patch('bw.commands.mission_making.ForumChannel', FakeForumChannel)
     mocker.patch('bw.commands.mission_merge.view.State')
@@ -113,7 +111,7 @@ async def test__mission_thread_merge__only_posts_once_after_confirmation(setup, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action', ['cancel', 'timeout', 'tag disappeared'])
+@pytest.mark.parametrize('action', ['cancel', 'timeout', 'tag disappeared', 'duplicate tag'])
 async def test__mission_thread_merge__never_posts_after_cancel_expiry_or_bad_tag(setup, mocker, action):
     cog, channel, interface, _, _ = setup
     view = await invoke(cog, interaction(mocker))
@@ -125,15 +123,16 @@ async def test__mission_thread_merge__never_posts_after_cancel_expiry_or_bad_tag
         await view.on_timeout()
         assert 'expired' in view.message.edit.await_args.kwargs['content']
     else:
-        # The gateway cache still advertises the old tag; the live forum no longer has it.
-        channel.guild.channels[channel.id] = FakeForumChannel([FakeForumTag('Merged', 88)])
+        # The gateway cache still advertises one Merged tag; the live forum does not.
+        tags = [] if action == 'tag disappeared' else [FakeForumTag('Merged', 77), FakeForumTag('Merged', 88)]
+        channel.guild.channels[channel.id] = FakeForumChannel(tags)
     await view.confirm.callback(interaction(mocker))
     interface.merge_missions.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'failure', ['dm', 'different guild', 'missing tag', 'bad tag', 'wrong forum tag', 'bad uuid', 'same uuid']
+    'failure', ['dm', 'different guild', 'missing tag', 'duplicate tag', 'wrong tag name', 'bad uuid', 'same uuid']
 )
 async def test__mission_thread_merge__rejects_bad_input_before_login(setup, mocker, failure):
     cog, channel, interface, login, _ = setup
@@ -143,13 +142,11 @@ async def test__mission_thread_merge__rejects_bad_input_before_login(setup, mock
     elif failure == 'different guild':
         kwargs['guild'] = 1234
     elif failure == 'missing tag':
-        mocker.patch(
-            'bw.discord.api.ENVIRONMENT.mission_merged_tag_id', side_effect=ConfigurationKeyNotPresent('mission_merged_tag_id')
-        )
-    elif failure == 'bad tag':
-        mocker.patch('bw.discord.api.ENVIRONMENT.mission_merged_tag_id', side_effect=ValueError)
-    elif failure == 'wrong forum tag':
-        channel.available_tags = [FakeForumTag('Merged', 88)]
+        channel.available_tags = []
+    elif failure == 'duplicate tag':
+        channel.available_tags.append(FakeForumTag('Merged', 99))
+    elif failure == 'wrong tag name':
+        channel.available_tags = [FakeForumTag('merged', 77)]
     elif failure == 'bad uuid':
         args['second'] = '#thread-name'
     elif failure == 'same uuid':

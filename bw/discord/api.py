@@ -12,8 +12,7 @@ from sqlalchemy import delete, select
 
 import bw.embeds
 from bw.discord.types import ForumId
-from bw.environment import ENVIRONMENT
-from bw.error import ConfigurationKeyNotPresent, MisconfiguredForumChannel
+from bw.error import MisconfiguredForumChannel
 from bw.interface import User
 from bw.missions.response import IterationInformationResponse, MissionInformationResponse, MissionLineageResponse
 from bw.missions.types import MissionUuid
@@ -22,14 +21,12 @@ from bw.state import State
 
 logger = logging.getLogger('bw.discord.missions')
 MAX_FORUM_TAGS = 5
+MERGED_TAG_NAME = 'Merged'
 
 
 def merged_tag(channel: ForumChannel) -> ForumTag | None:
-    try:
-        tag_id = ENVIRONMENT.mission_merged_tag_id()
-    except (ConfigurationKeyNotPresent, ValueError, TypeError):
-        return None
-    return next((tag for tag in channel.available_tags if tag.id == tag_id), None)
+    matches = [tag for tag in channel.available_tags if tag.name == MERGED_TAG_NAME]
+    return matches[0] if len(matches) == 1 else None
 
 
 def queue_reconciliation(state: State, server: str, mission_uuid: MissionUuid) -> None:
@@ -305,7 +302,7 @@ class DiscordApi:
             [
                 entry
                 for entry in channel.available_tags
-                if (tag is None or entry.id != tag.id) and entry.name in (info.mission_type.name, 'Needs Testing')
+                if entry.name != MERGED_TAG_NAME and entry.name in (info.mission_type.name, 'Needs Testing')
             ][:MAX_FORUM_TAGS]
             if tag is not None or not merged
             else []
@@ -351,7 +348,7 @@ class DiscordApi:
         tag = merged_tag(channel)
         if tag is None:
             logger.warning(
-                'No configured merge tag for forum %s; leaving cleanup pending for %s/%s',
+                'Expected exactly one Merged tag in forum %s; leaving cleanup pending for %s/%s',
                 channel.id,
                 lineage.server,
                 lineage.mission_uuid,

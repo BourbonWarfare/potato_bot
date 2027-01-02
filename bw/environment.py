@@ -69,10 +69,6 @@ class Environment:
     def mission_forum_id(self, key: str) -> int:
         return GC[key]
 
-    def mission_merged_tag_id(self) -> int | None:
-        value = GC.get('mission_merged_tag_id')
-        return int(value) if value else None
-
     @config_fetch('arma_channel_id', int)
     def arma_channel_id(self, key: str) -> int:
         return GC[key]
