@@ -27,7 +27,6 @@ class FakeThread:
     def __init__(self, id: int = 999, *, parent_id: int = 12345, archived=False, locked=False, tags=None, opener=None):
         self.id = id
         self.parent_id = parent_id
-        self.owner_id = 77
         self.archived, self.locked = archived, locked
         self.applied_tags = list(tags or [])
         self.opener = opener or FakeMessage()
@@ -38,10 +37,6 @@ class FakeThread:
     @property
     def jump_url(self):
         return f'https://discord.com/channels/42/{self.id}'
-
-    async def fetch_message(self, message_id):
-        assert message_id == self.id
-        return self.opener
 
     async def history(self, **kwargs):
         for message in reversed(self.sent):
@@ -75,9 +70,6 @@ class FakeGuild:
     async def fetch_channel(self, channel_id):
         return self.channels[channel_id] if channel_id in self.channels else self.threads[channel_id]
 
-    async def active_threads(self):
-        return [thread for thread in self.threads.values() if not thread.archived]
-
 
 class FakeForumChannel:
     """Stand-in for discord.ForumChannel. Records create_thread calls and returns a FakeThread."""
@@ -89,11 +81,6 @@ class FakeForumChannel:
         self.available_tags: list[FakeForumTag] = available_tags or []
         self.create_thread_calls: list[dict[str, Any]] = []
         self._new_thread_id = new_thread_id
-
-    async def archived_threads(self, **kwargs):
-        for thread in self.guild.threads.values():
-            if thread.archived and thread.parent_id == self.id:
-                yield thread
 
     async def create_thread(self, *, name: str, embeds=None, reason: str | None = None, applied_tags=None, **kwargs):
         call = {'name': name, 'embeds': embeds, 'reason': reason, 'applied_tags': applied_tags or [], **kwargs}

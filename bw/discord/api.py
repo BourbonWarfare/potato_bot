@@ -6,8 +6,7 @@ from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from aiohttp import ClientResponseError
-from discord import AllowedMentions, ForumChannel, ForumTag, Message, Thread
+from discord import AllowedMentions, ForumChannel, ForumTag, Thread
 from sqlalchemy import delete, select
 
 import bw.embeds
@@ -43,13 +42,14 @@ def pending_reconciliations(state: State) -> list[tuple[str, MissionUuid]]:
         ]
 
 
-def _mapping(state: State, server: str | None, uuid: MissionUuid) -> MissionForum | None:
+def _mapping(state: State, server: str, uuid: MissionUuid) -> MissionForum | None:
     with state.Session.begin() as db:
-        row = db.scalars(
-            select(MissionForum).where(MissionForum.server == server, MissionForum.mission_uuid == uuid)
-        ).one_or_none()
+        query = select(MissionForum).where(MissionForum.mission_uuid == uuid)
+        row = db.scalar(query.where(MissionForum.server == server))
         if row is not None:
             db.expunge(row)
+        elif db.scalar(query.where(MissionForum.server.is_(None))) is not None:
+            raise MisconfiguredForumChannel(f'Unassigned legacy thread mapping for {server}/{uuid}')
         return row
 
 
@@ -65,21 +65,6 @@ def _save_mapping(state: State, server: str, uuid: MissionUuid, thread: Thread) 
 def _is_pending(state: State, server: str, uuid: MissionUuid) -> bool:
     with state.Session.begin() as db:
         return db.get(MissionThreadJob, (server, uuid)) is not None
-
-
-def _creation_started(state: State, server: str, uuid: MissionUuid) -> bool:
-    with state.Session.begin() as db:
-        job = db.get(MissionThreadJob, (server, uuid))
-        return bool(job and job.creation_started)
-
-
-def _start_creation(state: State, server: str, uuid: MissionUuid) -> None:
-    with state.Session.begin() as db:
-        job = db.get(MissionThreadJob, (server, uuid))
-        if job is None:
-            job = MissionThreadJob(server=server, mission_uuid=uuid)
-            db.add(job)
-        job.creation_started = True
 
 
 def _complete_jobs(state: State, server: str, uuids: Iterable[MissionUuid]) -> None:
@@ -105,76 +90,6 @@ def _verify_thread(channel: ForumChannel, thread: object) -> Thread:
 async def _mapped_thread(channel: ForumChannel, row: MissionForum) -> Thread:
     # The cache omits archived threads and may have stale applied tags or lock state.
     return _verify_thread(channel, await channel.guild.fetch_channel(row.thread_id))
-
-
-def _marker(uuid: MissionUuid) -> str:
-    return f'Mission ID: {uuid}'
-
-
-def _opener_matches_server(opener: Message, server: str) -> bool:
-    server_lines = [
-        line
-        for embed in opener.embeds
-        if embed.title == '🪖 Mission Information'
-        for line in (embed.description or '').splitlines()
-        if line.startswith('🖥️ Server: ')
-    ]
-    return server_lines == [f'🖥️ Server: {server}']
-
-
-async def _find_created_thread(channel: ForumChannel, server: str, uuid: MissionUuid) -> Thread | None:
-    """Find a bot-authored starter after an interrupted create, including archived posts."""
-
-    async def possible_threads() -> AsyncIterator[Thread]:
-        for thread in await channel.guild.active_threads():
-            if thread.parent_id == channel.id:
-                yield thread
-        async for thread in channel.archived_threads(limit=None):
-            yield _verify_thread(channel, thread)
-
-    found = None
-    async for thread in possible_threads():
-        if thread.owner_id != channel.guild.me.id or (found is not None and thread.id == found.id):
-            continue
-        message = await thread.fetch_message(thread.id)
-        if message.author.id != channel.guild.me.id:
-            continue
-        if message.content == f'Potato mission: `{server}/{uuid}`' or (
-            message.content == _marker(uuid) and _opener_matches_server(message, server)
-        ):
-            if found is not None:
-                raise MisconfiguredForumChannel(f'Multiple mission threads have the marker for {server}/{uuid}')
-            found = thread
-    return found
-
-
-async def _legacy_mapping(
-    state: State, channel: ForumChannel, reads: User, server: str, uuid: MissionUuid
-) -> tuple[MissionForum | None, bool]:
-    """Adopt only when a trusted old opener and an unambiguous backend read agree on the server."""
-    row = _mapping(state, None, uuid)
-    if row is None:
-        return None, False
-    try:
-        mission = await reads.mission_information(uuid)
-    except ClientResponseError as err:
-        if err.status in (404, 409):
-            return None, True
-        raise
-    if mission.server != server:
-        return None, True
-    thread = await _mapped_thread(channel, row)
-    if thread.owner_id != channel.guild.me.id:
-        return None, True
-    opener = await thread.fetch_message(thread.id)
-    if opener.author.id != channel.guild.me.id or not _opener_matches_server(opener, server):
-        return None, True
-    with state.Session.begin() as db:
-        verified = db.get_one(MissionForum, row.id)
-        verified.server = server
-        db.flush()
-        db.expunge(verified)
-        return verified, False
 
 
 async def _send_once(thread: Thread, content: str, bot_id: int) -> None:
@@ -245,7 +160,7 @@ class DiscordApi:
             lineage = await reads.merge_lineage(server, uuid)
             current = lineage.mission_uuid
             retired = lineage.retired_mission_uuids
-            if not retired and iteration is None and not _creation_started(state, server, current):
+            if not retired and iteration is None:
                 # Manually queuing an unrelated mission is not a request to create its thread.
                 _complete_jobs(state, server, [uuid])
                 return ReconciledThread(None)
@@ -267,10 +182,6 @@ class DiscordApi:
             if retired:
                 queue_reconciliation(state, server, current)
             if row is None:
-                row, blocked = await self._resolve_mapping(state, channel, reads, server, current)
-                if blocked:
-                    raise MisconfiguredForumChannel(f'Unverified legacy mapping for {server}/{current}')
-            if row is None:
                 info = await reads.mission_information(current, server=server)
                 if info.uuid != current:
                     continue  # Merged again during the read; do not open a retired thread.
@@ -283,24 +194,12 @@ class DiscordApi:
                     name = re.sub('_[vV][0-9]+', '', iteration.filename)
                 row = await self._create_thread(state, channel, info, name, merged=bool(retired))
             thread = await _mapped_thread(channel, row)
-            pending = await self._cleanup(state, channel, reads, lineage, thread) if retired else False
+            pending = await self._cleanup(state, channel, lineage, thread) if retired else False
             if (await reads.merge_lineage(server, current)).mission_uuid != current:
                 continue
             if not pending:
                 _complete_jobs(state, server, [current, *retired])
             return ReconciledThread(thread, pending)
-
-    async def _resolve_mapping(
-        self, state: State, channel: ForumChannel, reads: User, server: str, uuid: MissionUuid
-    ) -> tuple[MissionForum | None, bool]:
-        row = _mapping(state, server, uuid)
-        if row is not None:
-            return row, False
-        if _creation_started(state, server, uuid):
-            thread = await _find_created_thread(channel, server, uuid)
-            if thread is not None:
-                return _save_mapping(state, server, uuid, thread), False
-        return await _legacy_mapping(state, channel, reads, server, uuid)
 
     async def _create_thread(
         self, state: State, channel: ForumChannel, info: MissionInformationResponse, name: str, *, merged: bool
@@ -315,27 +214,26 @@ class DiscordApi:
             if tag is not None or not merged
             else []
         )
-        _start_creation(state, info.server, info.uuid)
         thread, _ = await channel.create_thread(
             name=name.strip()[:100] or str(info.uuid),
-            content=_marker(info.uuid),
+            content=f'Mission ID: {info.uuid}',
             embeds=bw.embeds.mission_information(info),
             reason='Automated mission thread creation',
             applied_tags=default_tags,
             allowed_mentions=AllowedMentions.none(),
         )
-        return _save_mapping(state, info.server, info.uuid, _verify_thread(channel, thread))
+        try:
+            return _save_mapping(state, info.server, info.uuid, _verify_thread(channel, thread))
+        except Exception:
+            logger.error('Could not save Discord thread %s for %s/%s', thread.id, info.server, info.uuid)
+            raise
 
-    async def _cleanup(
-        self, state: State, channel: ForumChannel, reads: User, lineage: MissionLineageResponse, target: Thread
-    ) -> bool:
+    async def _cleanup(self, state: State, channel: ForumChannel, lineage: MissionLineageResponse, target: Thread) -> bool:
         pending = False
         old_threads = []
         for uuid in lineage.retired_mission_uuids:
             try:
-                row, blocked = await self._resolve_mapping(state, channel, reads, lineage.server, uuid)
-                if blocked:
-                    raise MisconfiguredForumChannel('Unverified legacy mapping')
+                row = _mapping(state, lineage.server, uuid)
                 if row is not None:
                     old = await _mapped_thread(channel, row)
                     if old.id == target.id:

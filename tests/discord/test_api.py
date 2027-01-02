@@ -9,12 +9,11 @@ from aiohttp import ClientResponseError
 from sqlalchemy import select
 
 from bw.discord.api import DiscordApi, pending_reconciliations, queue_reconciliation
-from bw.embeds import mission_information
 from bw.error import MisconfiguredForumChannel
 from bw.missions.response import MissionLineageResponse
 from bw.missions.types import MissionUuid
 from bw.models.discord import MissionForum
-from tests.fixtures.discord_objects import FakeForumChannel, FakeForumTag, FakeMessage, FakeThread
+from tests.fixtures.discord_objects import FakeForumChannel, FakeForumTag, FakeThread
 from tests.fixtures.responses import sample_iteration, sample_mission, sample_mission_type
 from tests.fixtures.state import in_memory_state
 
@@ -26,7 +25,6 @@ class Backend:
         self.mission = mission
         self.lineages = {}
         self.calls = []
-        self.unscoped_conflict = False
 
     def set_merge(self, current, primary, retired, server='main'):
         for uuid in [current, *retired]:
@@ -37,10 +35,7 @@ class Backend:
         await asyncio.sleep(0)
         return self.lineages.get((server, uuid), MissionLineageResponse(server, uuid, None, []))
 
-    async def mission_information(self, uuid, *, server=None):
-        if server is None and self.unscoped_conflict:
-            raise ClientResponseError(None, (), status=409)
-        server = server or self.mission.server
+    async def mission_information(self, uuid, *, server):
         lineage = await self.merge_lineage(server, uuid)
         return replace(self.mission, server=server, uuid=lineage.mission_uuid, title=f'Mission {lineage.mission_uuid.int}')
 
@@ -132,8 +127,7 @@ async def test__reconcile__serializes_normal_events_and_duplicate_merge_requests
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('legacy_marker', [False, True])
-async def test__reconcile__resumes_after_creation_without_mapping_and_follows_later_merges(setup, monkeypatch, legacy_marker):
+async def test__process_pending__uses_staff_repaired_mapping_and_follows_later_merges(setup, monkeypatch):
     state, channel, backend = setup
     backend.set_merge(C, A, [A, B])
     old = map_thread(state, channel, A, 1)
@@ -149,12 +143,10 @@ async def test__reconcile__resumes_after_creation_without_mapping_and_follows_la
     assert pending_reconciliations(state) == [('main', C)]
     middle = channel.guild.threads[999]
     assert middle.opener.content == f'Mission ID: {C}'
-    if legacy_marker:
-        middle.opener.content = f'Potato mission: `main/{C}`'
-    other_info = await backend.mission_information(C, server='testing')
-    other = FakeThread(2000, opener=FakeMessage(content=f'Mission ID: {C}', embeds=mission_information(other_info)))
-    channel.guild.threads[other.id] = other
-    # The original thread auto-archived before the next merge; recover it by its starter marker.
+    with state.Session.begin() as db:
+        assert db.scalar(select(MissionForum).where(MissionForum.mission_uuid == C)) is None
+        db.add(MissionForum(mission_uuid=C, server='main', thread_id=middle.id))
+    # Staff linked the orphaned thread before retrying cleanup.
     middle.archived = True
     backend.set_merge(E, D, [A, B, C, D])
     assert await DiscordApi().process_pending(state, channel) == (1, 0)
@@ -165,7 +157,6 @@ async def test__reconcile__resumes_after_creation_without_mapping_and_follows_la
         f'Previous mission discussion: {middle.jump_url}',
     }
     assert middle.archived and middle.locked and not middle.sent
-    assert not other.archived and not other.edits
     assert saved_mappings(state)[middle.id] == ('main', C, current.id, current.id)
     assert not pending_reconciliations(state)
     await DiscordApi().reconcile(state, channel, 'main', A)  # Out-of-order notification.
@@ -254,7 +245,6 @@ async def test__process_pending__keeps_failed_work_and_finishes_other_jobs(setup
 async def test__reconcile__does_not_archive_ambiguous_legacy_or_wrong_forum(setup):
     state, channel, backend = setup
     backend.set_merge(C, A, [A, B])
-    backend.unscoped_conflict = True
     legacy = map_thread(state, channel, A, 1, server=None)
     foreign = map_thread(state, channel, B, 2, parent_id=54321)
     result = await DiscordApi().reconcile(state, channel, 'main', A)
@@ -265,17 +255,20 @@ async def test__reconcile__does_not_archive_ambiguous_legacy_or_wrong_forum(setu
 
 
 @pytest.mark.asyncio
-async def test__reconcile__adopts_only_verified_legacy_thread(setup, sample_mission):
+async def test__reconcile__leaves_legacy_threads_until_staff_assigns_server(setup):
     state, channel, backend = setup
     backend.set_merge(C, A, [A, B])
-    legacy = map_thread(state, channel, A, 1, server=None, opener=FakeMessage(embeds=mission_information(sample_mission)))
+    legacy = map_thread(state, channel, A, 1, server=None)
     unverified = map_thread(state, channel, B, 2, server=None)
     result = await DiscordApi().reconcile(state, channel, 'main', C)
     assert result.pending
     assert len(channel.create_thread_calls) == 1
+    assert not legacy.archived and not unverified.archived
+    assert saved_mappings(state)[legacy.id][0] is None
+    with state.Session.begin() as db:
+        db.scalar(select(MissionForum).where(MissionForum.thread_id == legacy.id)).server = 'main'
+    assert await DiscordApi().process_pending(state, channel) == (0, 1)
     assert legacy.archived and not unverified.archived
-    assert saved_mappings(state)[legacy.id][0] == 'main'
-    assert saved_mappings(state)[unverified.id][0] is None
 
 
 @pytest.mark.asyncio
@@ -293,7 +286,6 @@ async def test__reconcile__empty_discord_history_creates_a_canonical_thread(setu
 async def test__normal_upload__does_not_guess_when_lineage_or_legacy_resolution_fails(setup, sample_iteration, mocker):
     state, channel, backend = setup
     map_thread(state, channel, sample_iteration.mission.uuid, 1, server=None)
-    backend.unscoped_conflict = True
     api = DiscordApi()
     with pytest.raises(MisconfiguredForumChannel):
         async with api.mission_thread_for_iteration(state, channel, sample_iteration):
