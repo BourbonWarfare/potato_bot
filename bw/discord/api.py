@@ -56,7 +56,7 @@ def _verify_thread(channel: ForumChannel, thread: object) -> Thread:
 
 async def _mapped_thread(channel: ForumChannel, row: MissionForum) -> Thread:
     # The cache omits archived threads and may have stale applied tags or lock state.
-    return _verify_thread(channel, await channel.guild.fetch_channel(row.thread_id))
+    return _verify_thread(channel, await channel.guild.fetch_channel(int(row.thread_id)))
 
 
 @dataclass
