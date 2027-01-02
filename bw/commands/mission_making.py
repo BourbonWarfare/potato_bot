@@ -205,7 +205,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             return []
         try:
             primary = MissionUuid(first.strip()) if first is not None else None
-            interface = cached_user_interface(interaction)
+            interface = await cached_user_interface(interaction)
             if interface is None:
                 logger.debug('<interface> is none')
                 return []

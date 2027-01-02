@@ -81,7 +81,7 @@ async def user_interface_from_interaction(interaction: discord.Interaction) -> U
     return User(UserClient(oauth_session=oauth_session, bw_session=bw_session))
 
 
-def cached_user_interface(interaction: discord.Interaction) -> User | None:
+async def cached_user_interface(interaction: discord.Interaction) -> User | None:
     """Use only a valid cached invoker session; autocomplete must never prompt for login."""
     user_id = DiscordSnowflake(interaction.user.id)
     api = SessionApi()
@@ -91,11 +91,16 @@ def cached_user_interface(interaction: discord.Interaction) -> User | None:
     except NoSuchSession:
         logger.debug('Cannot retrive cached interface: no session')
         return None
+
     if oauth.is_expired():
         logger.debug('Cannot retrive cached interface: OAuth is expired')
         return None
+
     if backend.is_expired():
-        logger.debug('Cannot retrive cached interface: Backend is expired')
+        backend = await api.login_to_backend(State.state, oauth)
+
+    if backend.is_expired():
+        logger.debug('Cannot retrive cached interface: backend is expired')
         return None
     return User(UserClient(bw_session=backend, oauth_session=oauth))
 
