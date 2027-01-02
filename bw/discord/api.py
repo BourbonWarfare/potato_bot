@@ -166,7 +166,7 @@ class DiscordApi:
                     old_threads.append(old)
             except Exception as err:
                 pending = True
-                logger.warning('Could not verify retired thread for %s/%s (%s)', lineage.server, uuid, type(err).__name__)
+                logger.exception('Could not verify retired thread for %s/%s (%s)', lineage.server, uuid, type(err).__name__)
         # Do not archive anything until all verified links to this target are in place.
         for old in old_threads:
             try:
