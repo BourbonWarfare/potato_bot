@@ -201,12 +201,17 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         server = getattr(interaction.namespace, 'server', None)
         first = getattr(interaction.namespace, 'first', None) if second else None
         if not isinstance(server, str) or (second and not isinstance(first, str)):
+            logger.debug('server or first is not str')
             return []
         try:
             primary = MissionUuid(first.strip()) if first is not None else None
             interface = cached_user_interface(interaction)
             selected = await _server_name(server) if interface is not None else None
             if selected is None or interface is None:
+                if selected is None:
+                    logger.debug('<selected> is none')
+                if interface is None:
+                    logger.debug('<interface> is none')
                 return []
             results = (await interface.merge_candidates(selected, query, first=primary))[:25]
         except Exception as err:
