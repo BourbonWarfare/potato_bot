@@ -69,9 +69,7 @@ def setup(mocker, sample_mission):
 
 
 async def invoke(cog, invocation, *, server=' Testing ', first=str(FIRST), second=str(SECOND)):
-    command = cog.mission_thread.get_command('merge')
-    kwargs = {'server': server} if server is not None else {}
-    await command.callback(cog, invocation, first, second, **kwargs)
+    await cog.mission_thread.get_command('merge').callback(cog, invocation, server, first, second)
     for call in invocation.followup.send.await_args_list:
         if 'view' in call.kwargs:
             return call.kwargs['view']
@@ -114,24 +112,15 @@ async def test__mission_thread_merge__only_posts_once_after_confirmation(setup, 
 
 
 @pytest.mark.asyncio
-async def test__mission_thread_merge__defaults_mission_choices_and_merge_to_main(setup, mocker, sample_mission):
-    cog, _, interface, _, _ = setup
+async def test__mission_thread_merge__suggests_servers_like_staff_commands_even_without_a_tag(setup, mocker):
+    cog, channel, interface, _, _ = setup
     command = cog.mission_thread.get_command('merge')
-    server = next(parameter for parameter in command.parameters if parameter.name == 'server')
-    assert not server.required and server.default == 'main'
-
-    interface.merge_candidates.return_value = [MergeCandidate(SECOND, 'Night Raid', sample_mission.creation_date)]
-    request = interaction(mocker, namespace={'first': str(FIRST)})
-    assert [choice.value for choice in await cog._first_choices(request, '')] == [str(SECOND)]
-    interface.merge_candidates.assert_awaited_once_with('main', '', first=None)
-    assert [choice.value for choice in await cog._second_choices(request, '')] == [str(SECOND)]
-    assert interface.merge_candidates.await_args.args == ('main', '')
-    assert interface.merge_candidates.await_args.kwargs == {'first': FIRST}
-
-    interface.merge_missions.return_value = MissionMergeResponse('main', CANONICAL, FIRST, [FIRST, SECOND], 0, [])
-    view = await invoke(cog, request, server=None)
-    await view.confirm.callback(interaction(mocker))
-    interface.merge_missions.assert_awaited_once_with('main', [FIRST, SECOND])
+    server, *_ = command.parameters
+    assert server.name == 'server' and server.required and server.autocomplete
+    channel.available_tags.clear()
+    choices = await command._params['server'].autocomplete(interaction(mocker), '')
+    assert {choice.value for choice in choices} == {'main', 'testing'}
+    interface.merge_candidates.assert_not_awaited()
 
 
 @pytest.mark.asyncio
