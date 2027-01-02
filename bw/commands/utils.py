@@ -89,8 +89,13 @@ def cached_user_interface(interaction: discord.Interaction) -> User | None:
         oauth = api.get_discord_session_from_discord_id(State.state, user_id)
         backend = api.get_bw_session_from_discord_id(State.state, user_id)
     except NoSuchSession:
+        logger.debug('Cannot retrive cached interface: no session')
         return None
-    if oauth.is_expired() or backend.is_expired():
+    if oauth.is_expired():
+        logger.debug('Cannot retrive cached interface: OAuth is expired')
+        return None
+    if backend.is_expired():
+        logger.debug('Cannot retrive cached interface: Backend is expired')
         return None
     return User(UserClient(bw_session=backend, oauth_session=oauth))
 

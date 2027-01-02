@@ -206,13 +206,15 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         try:
             primary = MissionUuid(first.strip()) if first is not None else None
             interface = cached_user_interface(interaction)
-            selected = await _server_name(server) if interface is not None else None
-            if selected is None or interface is None:
-                if selected is None:
-                    logger.debug('<selected> is none')
-                if interface is None:
-                    logger.debug('<interface> is none')
+            if interface is None:
+                logger.debug('<interface> is none')
                 return []
+
+            selected = await _server_name(server)
+            if selected is None:
+                logger.debug('<selected> is none')
+                return []
+
             results = (await interface.merge_candidates(selected, query, first=primary))[:25]
         except Exception as err:
             logger.debug('Could not autocomplete mission merge (%s)', type(err).__name__)
