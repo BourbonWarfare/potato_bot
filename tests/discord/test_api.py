@@ -8,7 +8,7 @@ import pytest
 from aiohttp import ClientResponseError
 from sqlalchemy import select
 
-from bw.discord.api import DiscordApi, pending_reconciliations, queue_reconciliation
+from bw.discord.api import DiscordApi
 from bw.error import MisconfiguredForumChannel
 from bw.missions.response import MissionLineageResponse
 from bw.missions.types import MissionUuid
@@ -59,10 +59,7 @@ def map_thread(state, channel, uuid, thread_id, *, server='main', **kwargs):
 
 def saved_mappings(state):
     with state.Session.begin() as db:
-        return {
-            row.thread_id: (row.server, row.mission_uuid, row.linked_to_thread_id, row.cleaned_for_thread_id)
-            for row in db.scalars(select(MissionForum))
-        }
+        return {row.thread_id: (row.server, row.mission_uuid) for row in db.scalars(select(MissionForum))}
 
 
 @pytest.mark.asyncio
@@ -74,8 +71,7 @@ async def test__normal_upload__creates_one_scoped_thread_and_applies_normal_tags
         await thread.send('Iteration notice')
     async with api.mission_thread_for_iteration(state, channel, sample_iteration) as existing:
         assert existing == thread
-    assert saved_mappings(state) == {thread.id: ('main', current, None, None)}
-    assert not pending_reconciliations(state)
+    assert saved_mappings(state) == {thread.id: ('main', current)}
     (created,) = channel.create_thread_calls
     assert created['name'] == sample_iteration.mission.title + '.' + sample_iteration.mission.map
     assert [tag.id for tag in created['applied_tags']] == [1]
@@ -118,127 +114,55 @@ async def test__reconcile__serializes_normal_events_and_duplicate_merge_requests
     assert old_b.archived and old_b.locked and not old_b.sent and [tag.id for tag in old_b.applied_tags] == [27]
     assert not other.edits
     assert saved_mappings(state) == {
-        1: ('main', A, posted.id, posted.id),
-        2: ('main', B, posted.id, posted.id),
-        3: ('testing', A, None, None),
-        posted.id: ('main', C, None, None),
+        1: ('main', A),
+        2: ('main', B),
+        3: ('testing', A),
+        posted.id: ('main', C),
     }
-    assert not pending_reconciliations(state)
 
 
 @pytest.mark.asyncio
-async def test__process_pending__uses_staff_repaired_mapping_and_follows_later_merges(setup, monkeypatch):
+async def test__reconcile__follows_later_merges_without_touching_the_current_thread(setup):
     state, channel, backend = setup
-    backend.set_merge(C, A, [A, B])
+    api = DiscordApi()
     old = map_thread(state, channel, A, 1)
-    with monkeypatch.context() as patch:
-
-        def crash(*args):
-            raise RuntimeError('crashed before mapping commit')
-
-        patch.setattr('bw.discord.api._save_mapping', crash)
-        with pytest.raises(RuntimeError):
-            await DiscordApi().reconcile(state, channel, 'main', C)
-    assert len(channel.create_thread_calls) == 1
-    assert pending_reconciliations(state) == [('main', C)]
-    middle = channel.guild.threads[999]
-    assert middle.opener.content == f'Mission ID: {C}'
-    with state.Session.begin() as db:
-        assert db.scalar(select(MissionForum).where(MissionForum.mission_uuid == C)) is None
-        db.add(MissionForum(mission_uuid=C, server='main', thread_id=middle.id))
-    # Staff linked the orphaned thread before retrying cleanup.
-    middle.archived = True
+    backend.set_merge(C, A, [A, B])
+    first = await api.reconcile(state, channel, 'main', A)
+    assert first.thread.opener.content == f'Mission ID: {C}'
     backend.set_merge(E, D, [A, B, C, D])
-    assert await DiscordApi().process_pending(state, channel) == (1, 0)
-    assert len(channel.create_thread_calls) == 2
-    current = channel.guild.threads[1000]
+    current = (await api.reconcile(state, channel, 'main', C)).thread
+    assert first.thread.archived and first.thread.locked and old.archived
     assert {message.content for message in current.sent} == {
         f'Previous mission discussion: {old.jump_url}',
-        f'Previous mission discussion: {middle.jump_url}',
+        f'Previous mission discussion: {first.thread.jump_url}',
     }
-    assert middle.archived and middle.locked and not middle.sent
-    assert saved_mappings(state)[middle.id] == ('main', C, current.id, current.id)
-    assert not pending_reconciliations(state)
-    await DiscordApi().reconcile(state, channel, 'main', A)  # Out-of-order notification.
-    assert len(channel.create_thread_calls) == 2 and len(current.sent) == 2
-    assert not current.archived
+    assert (await api.reconcile(state, channel, 'main', A)).thread is current
+    assert not current.archived and len(channel.create_thread_calls) == 2
 
 
 @pytest.mark.asyncio
-async def test__process_pending__retries_missing_tag_tag_limit_and_failed_edit(setup, sample_iteration, mocker):
-    state, channel, backend = setup
-    backend.set_merge(C, A, [A, B])
-    old_a = map_thread(state, channel, A, 1, tags=[FakeForumTag(f'Tag {i}', i) for i in range(5)])
-    old_b = map_thread(state, channel, B, 2)
-    merge_tag = channel.available_tags.pop()
-    unavailable = await DiscordApi().reconcile(state, channel, 'main', A)
-    assert unavailable.pending and not old_a.edits and not old_b.edits
-    assert len(unavailable.thread.sent) == 2
-    channel.available_tags.append(merge_tag)
-    old_b.edit_error = PermissionError()
-    partial = await DiscordApi().reconcile(state, channel, 'main', C)  # Repeat SSE does not retry, even via another UUID.
-    assert partial.pending and partial.thread is unavailable.thread and not old_b.edits
-    async with DiscordApi().mission_thread_for_iteration(
-        state, channel, replace(sample_iteration, mission=replace(sample_iteration.mission, uuid=C))
-    ) as thread:
-        assert thread is unavailable.thread
-    assert not old_b.edits  # An upload/review can post without retrying the failed job.
-    assert await DiscordApi().process_pending(state, channel) == (0, 2)
-    assert not old_a.edits and len(old_b.edits) == 1  # One attempt, even with two saved UUIDs.
-    assert len(old_b.sent) == 1 and not old_b.archived
-    assert saved_mappings(state)[old_b.id][2:] == (partial.thread.id, None)
-    assert pending_reconciliations(state)
-    old_a.applied_tags.pop()  # Staff made room; the bot did not drop any tags.
-    old_b.edit_error = None
-    assert await DiscordApi().process_pending(state, channel) == (2, 0)
-    assert len(unavailable.thread.sent) == 2 and len(old_b.sent) == 1
-    assert old_a.archived and old_b.archived and old_a.locked and old_b.locked
-    assert [tag.id for tag in old_a.applied_tags] == [0, 1, 2, 3, 27]
-    assert not pending_reconciliations(state)
-    fetch = mocker.spy(channel.guild, 'fetch_channel')
-    async with DiscordApi().mission_thread_for_iteration(
-        state, channel, replace(sample_iteration, mission=replace(sample_iteration.mission, uuid=C))
-    ) as thread:
-        assert thread is unavailable.thread
-    fetch.assert_awaited_once_with(unavailable.thread.id)
-
-
-@pytest.mark.asyncio
-async def test__reconcile__recovers_links_sent_before_progress_commit(setup, monkeypatch):
+@pytest.mark.parametrize('failure', ['missing tag', 'tag limit', 'edit failed'])
+async def test__reconcile__reports_cleanup_failure_without_retrying_existing_threads(setup, sample_iteration, failure):
     state, channel, backend = setup
     backend.set_merge(C, A, [A, B])
     old = map_thread(state, channel, A, 1)
-    with monkeypatch.context() as patch:
-
-        def crash(*args, **kwargs):
-            raise RuntimeError('progress commit failed')
-
-        patch.setattr('bw.discord.api._mark_progress', crash)
-        partial = await DiscordApi().reconcile(state, channel, 'main', C)
-    assert partial.pending and len(partial.thread.sent) == 1 and not old.edits
-    assert pending_reconciliations(state) == [('main', C)]
-    assert await DiscordApi().process_pending(state, channel) == (1, 0)
-    assert len(partial.thread.sent) == 1 and old.archived and old.locked
-    assert saved_mappings(state)[old.id][2:] == (partial.thread.id, partial.thread.id)
-
-
-@pytest.mark.asyncio
-async def test__process_pending__keeps_failed_work_and_finishes_other_jobs(setup, mocker):
-    state, channel, backend = setup
-    backend.set_merge(C, A, [A, B], server='testing')
-    queue_reconciliation(state, 'main', C)
-    queue_reconciliation(state, 'testing', C)
-    read_lineage = backend.merge_lineage
-
-    async def fail_main(server, uuid):
-        if server == 'main':
-            raise ConnectionError
-        return await read_lineage(server, uuid)
-
-    mocker.patch.object(backend, 'merge_lineage', side_effect=fail_main)
-    assert await DiscordApi().process_pending(state, channel) == (1, 1)
-    assert pending_reconciliations(state) == [('main', C)]
-    assert len(channel.create_thread_calls) == 1
+    if failure == 'missing tag':
+        channel.available_tags.pop()
+    elif failure == 'tag limit':
+        old.applied_tags = [FakeForumTag(f'Tag {i}', i) for i in range(5)]
+    else:
+        old.edit_error = PermissionError()
+    api = DiscordApi()
+    result = await api.reconcile(state, channel, 'main', A)
+    assert result.pending and not old.archived
+    assert len(old.applied_tags) == (5 if failure == 'tag limit' else 0)
+    edits = list(old.edits)
+    assert (await api.reconcile(state, channel, 'main', C)).thread is result.thread
+    async with api.mission_thread_for_iteration(
+        state, channel, replace(sample_iteration, mission=replace(sample_iteration.mission, uuid=C))
+    ) as thread:
+        assert thread is result.thread
+    assert len(result.thread.sent) == 1 and old.edits == edits
 
 
 @pytest.mark.asyncio
@@ -251,24 +175,6 @@ async def test__reconcile__does_not_archive_ambiguous_legacy_or_wrong_forum(setu
     assert result.pending and not result.thread.sent
     assert not legacy.sent and not legacy.edits and not foreign.sent and not foreign.edits
     assert saved_mappings(state)[legacy.id][0] is None
-    assert pending_reconciliations(state)
-
-
-@pytest.mark.asyncio
-async def test__reconcile__leaves_legacy_threads_until_staff_assigns_server(setup):
-    state, channel, backend = setup
-    backend.set_merge(C, A, [A, B])
-    legacy = map_thread(state, channel, A, 1, server=None)
-    unverified = map_thread(state, channel, B, 2, server=None)
-    result = await DiscordApi().reconcile(state, channel, 'main', C)
-    assert result.pending
-    assert len(channel.create_thread_calls) == 1
-    assert not legacy.archived and not unverified.archived
-    assert saved_mappings(state)[legacy.id][0] is None
-    with state.Session.begin() as db:
-        db.scalar(select(MissionForum).where(MissionForum.thread_id == legacy.id)).server = 'main'
-    assert await DiscordApi().process_pending(state, channel) == (0, 1)
-    assert legacy.archived and not unverified.archived
 
 
 @pytest.mark.asyncio
@@ -279,7 +185,6 @@ async def test__reconcile__empty_discord_history_creates_a_canonical_thread(setu
     assert not result.pending and result.thread is not None
     assert not result.thread.sent and not result.thread.archived
     assert len(channel.create_thread_calls) == 1
-    assert not pending_reconciliations(state)
 
 
 @pytest.mark.asyncio

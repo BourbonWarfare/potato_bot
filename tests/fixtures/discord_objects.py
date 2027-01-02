@@ -38,11 +38,6 @@ class FakeThread:
     def jump_url(self):
         return f'https://discord.com/channels/42/{self.id}'
 
-    async def history(self, **kwargs):
-        for message in reversed(self.sent):
-            yield message
-        yield self.opener
-
     async def edit(self, **kwargs):
         self.edits.append(kwargs)
         if self.edit_error is not None:

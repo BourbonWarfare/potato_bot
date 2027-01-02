@@ -22,7 +22,6 @@ def setup_events(mocker, sample_iteration):
     mocker.patch('bw.commands.mission_making.global_event_broker')
     mocker.patch('bw.commands.mission_making.State')
     mocker.patch('bw.commands.mission_making.ForumChannel', FakeForumChannel)
-    mocker.patch('bw.commands.mission_making.queue_reconciliation')
     user = mocker.patch('bw.commands.mission_making.User').return_value
     user.iteration_information = mocker.AsyncMock(return_value=sample_iteration)
     thread = FakeThread(id=THREAD_ID)

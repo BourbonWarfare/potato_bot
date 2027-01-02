@@ -9,7 +9,7 @@ from bw.missions.types import MissionUuid
 MERGE_UNAVAILABLE = 'Mission merging is not available right now. If this keeps happening, ask staff for help.'
 SIGN_IN_AGAIN = 'Please run the command again to sign in.'
 MERGE_UNCERTAIN = "I couldn't tell whether the missions were merged. Ask staff to check before trying again."
-THREADS_PENDING = "The missions were merged. The Discord threads haven't all been updated yet."
+THREADS_PENDING = "The missions were merged, but I couldn't finish updating the Discord threads. Ask staff for help."
 
 _MESSAGES = {
     400: 'Check the server and choose two different missions.',

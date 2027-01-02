@@ -2,12 +2,12 @@ import asyncio
 import logging
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from discord import AllowedMentions, ForumChannel, ForumTag, Thread
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 import bw.embeds
 from bw.discord.types import ForumId
@@ -15,7 +15,7 @@ from bw.error import MisconfiguredForumChannel
 from bw.interface import User
 from bw.missions.response import IterationInformationResponse, MissionInformationResponse, MissionLineageResponse
 from bw.missions.types import MissionUuid
-from bw.models.discord import MissionForum, MissionThreadJob
+from bw.models.discord import MissionForum
 from bw.state import State
 
 logger = logging.getLogger('bw.discord.missions')
@@ -26,20 +26,6 @@ MERGED_TAG_NAME = 'Merged'
 def merged_tag(channel: ForumChannel) -> ForumTag | None:
     matches = [tag for tag in channel.available_tags if tag.name == MERGED_TAG_NAME]
     return matches[0] if len(matches) == 1 else None
-
-
-def queue_reconciliation(state: State, server: str, mission_uuid: MissionUuid) -> None:
-    with state.Session.begin() as db:
-        if db.get(MissionThreadJob, (server, mission_uuid)) is None:
-            db.add(MissionThreadJob(server=server, mission_uuid=mission_uuid))
-
-
-def pending_reconciliations(state: State) -> list[tuple[str, MissionUuid]]:
-    with state.Session.begin() as db:
-        return [
-            (server, MissionUuid(uuid))
-            for server, uuid in db.execute(select(MissionThreadJob.server, MissionThreadJob.mission_uuid))
-        ]
 
 
 def _mapping(state: State, server: str, uuid: MissionUuid) -> MissionForum | None:
@@ -62,25 +48,6 @@ def _save_mapping(state: State, server: str, uuid: MissionUuid, thread: Thread) 
         return row
 
 
-def _is_pending(state: State, server: str, uuid: MissionUuid) -> bool:
-    with state.Session.begin() as db:
-        return db.get(MissionThreadJob, (server, uuid)) is not None
-
-
-def _complete_jobs(state: State, server: str, uuids: Iterable[MissionUuid]) -> None:
-    with state.Session.begin() as db:
-        db.execute(delete(MissionThreadJob).where(MissionThreadJob.server == server, MissionThreadJob.mission_uuid.in_(uuids)))
-
-
-def _mark_progress(state: State, row: MissionForum, target: Thread, *, cleaned: bool = False) -> None:
-    with state.Session.begin() as db:
-        saved = db.get_one(MissionForum, row.id)
-        if cleaned:
-            saved.cleaned_for_thread_id = target.id
-        else:
-            saved.linked_to_thread_id = target.id
-
-
 def _verify_thread(channel: ForumChannel, thread: object) -> Thread:
     if not isinstance(thread, Thread) or thread.parent_id != channel.id:
         raise MisconfiguredForumChannel(f'Thread {getattr(thread, "id", None)} is not in forum {channel.id}')
@@ -90,13 +57,6 @@ def _verify_thread(channel: ForumChannel, thread: object) -> Thread:
 async def _mapped_thread(channel: ForumChannel, row: MissionForum) -> Thread:
     # The cache omits archived threads and may have stale applied tags or lock state.
     return _verify_thread(channel, await channel.guild.fetch_channel(row.thread_id))
-
-
-async def _send_once(thread: Thread, content: str, bot_id: int) -> None:
-    async for message in thread.history(limit=None):
-        if message.author.id == bot_id and message.content == content:
-            return
-    await thread.send(content, allowed_mentions=AllowedMentions.none())
 
 
 @dataclass
@@ -123,24 +83,9 @@ class DiscordApi:
             yield result.thread
 
     async def reconcile(self, state: State, channel: ForumChannel, server: str, uuid: MissionUuid) -> ReconciledThread:
-        """Attempt cleanup for a new merge; leave previously interrupted work for staff."""
+        """Create and update threads for a new merge without scheduling retries."""
         async with self._locks[server]:
             return await self._reconcile_locked(state, channel, server, uuid)
-
-    async def process_pending(self, state: State, channel: ForumChannel) -> tuple[int, int]:
-        """Try each saved job once, using the bot's read session and current lineage."""
-        jobs = set(pending_reconciliations(state))
-        attempted: set[tuple[str, MissionUuid]] = set()
-        for server, uuid in sorted(jobs):
-            async with self._locks[server]:
-                if not _is_pending(state, server, uuid):
-                    continue  # Another job in the same lineage already finished this one.
-                try:
-                    await self._reconcile_locked(state, channel, server, uuid, attempted=attempted)
-                except Exception as err:
-                    logger.warning('Mission thread retry failed: server=%s mission=%s (%s)', server, uuid, type(err).__name__)
-        remaining = set(pending_reconciliations(state))
-        return len(jobs - remaining), len(remaining)
 
     async def _reconcile_locked(
         self,
@@ -149,56 +94,36 @@ class DiscordApi:
         server: str,
         uuid: MissionUuid,
         iteration: IterationInformationResponse | None = None,
-        *,
-        attempted: set[tuple[str, MissionUuid]] | None = None,
     ) -> ReconciledThread:
         reads = User(state.api_client)
-        request_pending = _is_pending(state, server, uuid)
-        if iteration is None and not request_pending:
-            queue_reconciliation(state, server, uuid)
         while True:
             lineage = await reads.merge_lineage(server, uuid)
             current = lineage.mission_uuid
             retired = lineage.retired_mission_uuids
             if not retired and iteration is None:
-                # Manually queuing an unrelated mission is not a request to create its thread.
-                _complete_jobs(state, server, [uuid])
                 return ReconciledThread(None)
-            if attempted is not None:
-                key = (server, current)
-                if key in attempted:
-                    return ReconciledThread(None, pending=True)
-                attempted.add(key)
-            pending = request_pending or (current != uuid and _is_pending(state, server, current))
             row = _mapping(state, server, current)
-            if attempted is None and (pending or row is not None):
-                thread = await _mapped_thread(channel, row) if row is not None else None
+            if row is not None:
+                thread = await _mapped_thread(channel, row)
                 if (await reads.merge_lineage(server, current)).mission_uuid != current:
                     continue
-                if not pending and iteration is None:
-                    _complete_jobs(state, server, [uuid])
-                return ReconciledThread(thread, pending)
+                return ReconciledThread(thread)
 
-            if retired:
-                queue_reconciliation(state, server, current)
-            if row is None:
-                info = await reads.mission_information(current, server=server)
-                if info.uuid != current:
-                    continue  # Merged again during the read; do not open a retired thread.
-                if info.server != server:
-                    raise MisconfiguredForumChannel(f'Backend returned the wrong server for {server}/{current}')
-                if (await reads.merge_lineage(server, current)).mission_uuid != current:
-                    continue
-                name = info.title
-                if not retired and iteration is not None:
-                    name = re.sub('_[vV][0-9]+', '', iteration.filename)
-                row = await self._create_thread(state, channel, info, name, merged=bool(retired))
+            info = await reads.mission_information(current, server=server)
+            if info.uuid != current:
+                continue  # Merged again during the read; do not open a retired thread.
+            if info.server != server:
+                raise MisconfiguredForumChannel(f'Backend returned the wrong server for {server}/{current}')
+            if (await reads.merge_lineage(server, current)).mission_uuid != current:
+                continue
+            name = info.title
+            if not retired and iteration is not None:
+                name = re.sub('_[vV][0-9]+', '', iteration.filename)
+            row = await self._create_thread(state, channel, info, name, merged=bool(retired))
             thread = await _mapped_thread(channel, row)
             pending = await self._cleanup(state, channel, lineage, thread) if retired else False
             if (await reads.merge_lineage(server, current)).mission_uuid != current:
                 continue
-            if not pending:
-                _complete_jobs(state, server, [current, *retired])
             return ReconciledThread(thread, pending)
 
     async def _create_thread(
@@ -238,19 +163,17 @@ class DiscordApi:
                     old = await _mapped_thread(channel, row)
                     if old.id == target.id:
                         raise MisconfiguredForumChannel('Retired and current mission share a thread')
-                    old_threads.append((row, old))
+                    old_threads.append(old)
             except Exception as err:
                 pending = True
                 logger.warning('Could not verify retired thread for %s/%s (%s)', lineage.server, uuid, type(err).__name__)
         # Do not archive anything until all verified links to this target are in place.
-        for row, old in old_threads:
-            if row.linked_to_thread_id != target.id:
-                try:
-                    await _send_once(target, f'Previous mission discussion: {old.jump_url}', channel.guild.me.id)
-                    _mark_progress(state, row, target)
-                except Exception as err:
-                    logger.warning('Could not link Discord thread %s to %s (%s)', old.id, target.id, type(err).__name__)
-                    return True
+        for old in old_threads:
+            try:
+                await target.send(f'Previous mission discussion: {old.jump_url}', allowed_mentions=AllowedMentions.none())
+            except Exception as err:
+                logger.warning('Could not link Discord thread %s to %s (%s)', old.id, target.id, type(err).__name__)
+                return True
         tag = merged_tag(channel)
         if tag is None:
             logger.warning(
@@ -260,11 +183,9 @@ class DiscordApi:
                 lineage.mission_uuid,
             )
             return True
-        for row, old in old_threads:
+        for old in old_threads:
             try:
                 await self._archive(channel, old, target, tag)
-                if row.cleaned_for_thread_id != target.id:
-                    _mark_progress(state, row, target, cleaned=True)
             except Exception as err:
                 pending = True
                 reason = str(err) if isinstance(err, MisconfiguredForumChannel) else type(err).__name__
@@ -282,8 +203,9 @@ class DiscordApi:
                 raise MisconfiguredForumChannel('Cannot add the merge tag without dropping an existing tag')
             tags.append(tag)
         if not old.archived and not old.locked:
-            await _send_once(
-                old, f'Merged into {target.jump_url}. Earlier iteration numbers may have changed.', channel.guild.me.id
+            await old.send(
+                f'Merged into {target.jump_url}. Earlier iteration numbers may have changed.',
+                allowed_mentions=AllowedMentions.none(),
             )
         old = _verify_thread(channel, await old.edit(archived=True, locked=True, applied_tags=tags, reason='Mission merged'))
         if not (old.archived and old.locked and any(entry.id == tag.id for entry in old.applied_tags)):

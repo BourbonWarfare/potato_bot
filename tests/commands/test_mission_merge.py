@@ -222,7 +222,9 @@ async def test__mission_thread_merge__post_success_with_discord_failure_is_pendi
     click = interaction(mocker)
     await view.confirm.callback(click)
     interface.merge_missions.assert_awaited_once()
-    assert "The missions were merged. The Discord threads haven't all been updated yet." in click.followup.send.await_args.args[0]
+    assert (
+        "The missions were merged, but I couldn't finish updating the Discord threads." in click.followup.send.await_args.args[0]
+    )
 
 
 @pytest.mark.asyncio

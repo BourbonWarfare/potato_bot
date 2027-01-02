@@ -33,8 +33,13 @@ def test__mission_forum_migration__isolates_legacy_and_scopes_new_ids(tmp_path, 
             db.execute(
                 insert, [{'thread': 11, 'uuid': uuid, 'server': 'main'}, {'thread': 12, 'uuid': uuid, 'server': 'testing'}]
             )
-            assert db.execute(text('SELECT server, mission_uuid FROM mission_thread_jobs')).one() == ('main', uuid)
-            assert {column['name'] for column in inspect(db).get_columns('mission_thread_jobs')} == {'server', 'mission_uuid'}
+            assert not inspect(db).has_table('mission_thread_jobs')
+            assert {column['name'] for column in inspect(db).get_columns('mission_forums')} == {
+                'id',
+                'thread_id',
+                'mission_uuid',
+                'server',
+            }
         for params in ({'thread': 13, 'uuid': uuid, 'server': 'main'}, {'thread': 11, 'uuid': uuid4().hex, 'server': 'testing'}):
             with pytest.raises(IntegrityError), engine.begin() as db:
                 db.execute(insert, params)

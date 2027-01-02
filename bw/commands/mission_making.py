@@ -10,7 +10,7 @@ from bw.commands.mission_merge.messages import MERGE_UNAVAILABLE, SIGN_IN_AGAIN
 from bw.commands.mission_merge.view import MissionMergeView
 from bw.commands.modals.mission_making import MissionUploadModal
 from bw.commands.utils import arma_servers_autocomplete, cached_user_interface, user_interface_from_interaction
-from bw.discord.api import DiscordApi, ReconciledThread, merged_tag, queue_reconciliation
+from bw.discord.api import DiscordApi, ReconciledThread, merged_tag
 from bw.embeds import cannot_upload_no_servers, get_bwmf
 from bw.embeds import iteration_information as iteration_information_embed
 from bw.environment import ENVIRONMENT
@@ -103,13 +103,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         return True
 
     async def reconcile_merge(self, server: str, uuid: MissionUuid) -> ReconciledThread:
-        try:
-            forum = self.mission_forum()
-        except MisconfiguredForumChannel:
-            # Save work even when the forum is unavailable.
-            queue_reconciliation(State.state, server, uuid)
-            raise
-        return await self.threads.reconcile(State.state, forum, server, uuid)
+        return await self.threads.reconcile(State.state, self.mission_forum(), server, uuid)
 
     @mission_thread.command(name='merge', description='Merge two missions and archive their old discussion threads')
     async def merge(self, interaction: discord.Interaction, server: str, first: str, second: str):
@@ -233,10 +227,6 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             title = item.title or '(Untitled)'
             choices.append(app_commands.Choice(name=title[: 100 - len(suffix)] + suffix, value=str(item.mission_uuid)))
         return choices
-
-    async def process_pending_mission_threads(self, forum: ForumChannel) -> tuple[int, int]:
-        """Run the saved thread jobs using the same locks as live mission events."""
-        return await self.threads.process_pending(State.state, forum)
 
     async def mission_event_handler(self, event: ServerSentEvent) -> None:
         """Use the bot's read session and current lineage, not Discord actions embedded in an SSE event."""
