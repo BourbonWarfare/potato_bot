@@ -90,7 +90,7 @@ class MissionMergeView(discord.ui.View):
         try:
             ready = await self.ready(interaction)
         except Exception as err:
-            logger.warning('Could not verify merge forum before POST (%s)', type(err).__name__)
+            logger.exception('Could not verify merge forum before POST (%s)', type(err).__name__)
             ready = False
         if not ready:
             await interaction.followup.send(MERGE_UNAVAILABLE, ephemeral=True)
@@ -115,7 +115,7 @@ class MissionMergeView(discord.ui.View):
             await self._unknown_outcome(interaction, response)
             return
         except (CannotLogin, NoSuchSession, RefreshFailed) as err:
-            logger.info('Merge sign-in failed: actor=%s server=%s (%s)', self.actor_id, self.server, type(err).__name__)
+            logger.exception('Merge sign-in failed: actor=%s server=%s (%s)', self.actor_id, self.server, type(err).__name__)
             await interaction.followup.send(SIGN_IN_AGAIN, ephemeral=True)
             return
         except Exception as err:
@@ -138,7 +138,7 @@ class MissionMergeView(discord.ui.View):
             if reconciled.thread is not None:
                 thread_link = f' · [Discord thread]({reconciled.thread.jump_url})'
         except Exception as err:
-            logger.warning(
+            logger.exception(
                 'Mission merge cleanup pending: server=%s canonical=%s (%s)', self.server, canonical, type(err).__name__
             )
         label = THREADS_PENDING if pending else 'Missions merged.'
@@ -167,5 +167,7 @@ class MissionMergeView(discord.ui.View):
                     "I can't tell whether this request merged them."
                 )
         except Exception as err:
-            logger.info('Could not check merge lineage: server=%s sources=%s (%s)', self.server, self.sources, type(err).__name__)
+            logger.exception(
+                'Could not check merge lineage: server=%s sources=%s (%s)', self.server, self.sources, type(err).__name__
+            )
         await interaction.followup.send(note, ephemeral=True)

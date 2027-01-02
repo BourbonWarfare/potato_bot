@@ -218,6 +218,7 @@ class MissionMaking(commands.Cog, name='Mission Making'):
             results = (await interface.merge_candidates(selected, query, first=primary))[:25]
         except Exception as err:
             logger.debug('Could not autocomplete mission merge (%s)', type(err).__name__)
+            logger.exception('Could not complete mission merge')
             return []
         titles = Counter(item.title for item in results)
         dates = Counter((item.title, item.creation_date.date()) for item in results)
