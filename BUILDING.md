@@ -120,7 +120,7 @@ In the Discord forum selected by `mission_forum_id`, create exactly one tag name
 
 Give the bot **View Channel**, **Send Messages** (to open forum posts), **Send Messages in Threads**, **Embed Links**, **Read Message History**, and **Manage Threads** in that forum. Manage Threads is needed to archive, lock, and apply moderated tags.
 
-Deploy to test first. The command is available when the backend merge endpoint is present and the forum and tag are configured. In the test guild, run `/mission_thread merge server:testing first:<uuid> second:<uuid>` as the uploader. Confirm the first mission is the primary. The bot uses the invoker's backend login; no Discord role gives merge access. To delegate merges, assign the optional backend role grant as described in the backend's `BUILDING.md`.
+Deploy to test first. The command is available when the backend merge endpoint is present and the forum and tag are configured. In the test guild, run `/mission_thread merge first:<uuid> second:<uuid> server:testing` as the uploader. Leave `server` blank to use `main` for suggestions and the merge; to search another server, select it before choosing missions. Confirm the first mission is the primary. The bot uses the invoker's backend login; no Discord role gives merge access. To delegate merges, assign the optional backend role grant as described in the backend's `BUILDING.md`.
 
 Check that the new thread links to both old threads, that both old threads are archived and locked with the configured tag and their original tags, and that an upload under an old name posts to the new thread. Deploy to production only after that test, with a **Merged** tag in the production mission forum.
 

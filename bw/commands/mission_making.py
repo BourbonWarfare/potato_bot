@@ -22,6 +22,7 @@ from bw.missions.types import IterationUuid, MissionUuid
 from bw.state import State
 
 logger = logging.getLogger('bw.potbot.command')
+DEFAULT_MERGE_SERVER = 'main'
 
 
 async def _server_name(value: str) -> str | None:
@@ -106,7 +107,8 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         return await self.threads.reconcile(State.state, self.mission_forum(), server, uuid)
 
     @mission_thread.command(name='merge', description='Merge two missions and archive their old discussion threads')
-    async def merge(self, interaction: discord.Interaction, server: str, first: str, second: str):
+    @app_commands.describe(server='Mission server (defaults to main)')
+    async def merge(self, interaction: discord.Interaction, first: str, second: str, server: str = DEFAULT_MERGE_SERVER):
         """Confirm an ordered merge before submitting it with the invoker's backend session."""
         unavailable = self._merge_unavailable(interaction)
         if unavailable is not None:
@@ -201,6 +203,8 @@ class MissionMaking(commands.Cog, name='Mission Making'):
         if not self._merge_ready(interaction):
             return []
         server = getattr(interaction.namespace, 'server', None)
+        if server is None:
+            server = DEFAULT_MERGE_SERVER
         first = getattr(interaction.namespace, 'first', None) if second else None
         if not isinstance(server, str) or (second and not isinstance(first, str)):
             return []
